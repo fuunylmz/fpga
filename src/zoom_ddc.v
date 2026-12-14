@@ -131,34 +131,50 @@ module zoom_fir(
           8:coeff=-8771; 9:coeff=-2946; 10:coeff=22603; default:coeff=38414;
         endcase
     endfunction
-    reg signed [21:0] taps[0:22];
-    reg signed [22:0] pair_sum[0:11];
-    reg signed [40:0] prod[0:11];
-    reg signed [43:0] a[0:5], b[0:2], c,d,total,scaled;
-    // Q8 magnitude of the unscaled (gain=0) result. Align with v/y.
+    reg signed [21:0] taps[0:21];
+    // Four lanes cover taps [0..3], [4..7], [8..11] on successive
+    // clocks. Capture the post-shift window on the launch edge itself.
+    // Even the fastest CIC (/8) leaves 16 clocks between launches.
+    reg signed [22:0] pairs[0:11];
+    reg signed [17:0] weight[0:3];
+    (* use_dsp = "yes" *) reg signed [40:0] product[0:3];
+    reg signed [43:0] acc[0:3], left, right, total, scaled;
     reg signed [28:0] base_q8;
     reg half;
     reg [7:0] pipe;
+    wire launch = enable && half;
     integer k;
     always @(posedge clk) begin
         if(!rstn || start) begin
-            half<=0;pipe<=0;v<=0;clip<=0;y<=0;
-            for(k=0;k<23;k=k+1) taps[k]<=0;
+            half<=0;pipe<=0;v<=0;clip<=0;y<=0;pre_abs<=0;
+            for(k=0;k<22;k=k+1) taps[k]<=0;
         end else begin
             if(enable) begin
                 half<=~half;taps[0]<=x;
-                for(k=1;k<23;k=k+1) taps[k]<=taps[k-1];
+                for(k=1;k<22;k=k+1) taps[k]<=taps[k-1];
             end
-            pipe<={pipe[6:0],enable && half};
-            if(pipe[0]) begin
-            for(k=0;k<11;k=k+1) pair_sum[k]<=taps[k]+taps[22-k];
-            pair_sum[11]<=taps[11];
+            pipe<={pipe[6:0],launch};
+            if(launch) begin
+                pairs[0]<=x+taps[21];
+                for(k=1;k<11;k=k+1) pairs[k]<=taps[k-1]+taps[21-k];
+                pairs[11]<=taps[10];
+            end else if(pipe[0] || pipe[1]) begin
+                for(k=0;k<8;k=k+1) pairs[k]<=pairs[k+4];
             end
-            if(pipe[1]) for(k=0;k<12;k=k+1) prod[k]<=pair_sum[k]*coeff(k);
-            if(pipe[2]) for(k=0;k<6;k=k+1) a[k]<=prod[2*k]+prod[2*k+1];
-            if(pipe[3]) for(k=0;k<3;k=k+1) b[k]<=a[2*k]+a[2*k+1];
-            if(pipe[4]) begin c<=b[0]+b[1];d<=b[2]; end
-            if(pipe[5]) total<=c+d;
+            for(k=0;k<4;k=k+1) begin
+                if(launch) weight[k]<=coeff(k);
+                else if(pipe[0]) weight[k]<=coeff(k+4);
+                else if(pipe[1]) weight[k]<=coeff(k+8);
+                if(|pipe[2:0]) product[k]<=pairs[k]*weight[k];
+                // First product overwrites any partial sum from a cancelled job.
+                if(pipe[1]) acc[k]<=product[k];
+                else if(pipe[2] || pipe[3]) acc[k]<=acc[k]+product[k];
+            end
+            if(pipe[4]) begin
+                left<=acc[0]+acc[1];
+                right<=acc[2]+acc[3];
+            end
+            if(pipe[5]) total<=left+right;
             if(pipe[6]) scaled<=(total+(44'sd1<<<(22-gain)))>>>(23-gain);
             if(pipe[6]) base_q8<=total[43:15];
             if(pipe[7]) pre_abs<=base_q8[28] ? -{{3{base_q8[28]}},base_q8} : {3'b0,base_q8};

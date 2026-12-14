@@ -64,7 +64,7 @@ set wns [get_property SLACK [get_timing_paths -max_paths 1]]
 set whs [get_property SLACK [get_timing_paths -delay_type min -max_paths 1]]
 puts "FINAL wns=$wns whs=$whs"
 if {![string is double -strict $wns] || ![string is double -strict $whs] || $wns<0 || $whs<0} {error "timing failed"}
-write_bitstream -force ad9226_v4.bit
+write_bitstream -force ad9226_v41.bit
 report_utilization -file utilization.rpt
-file copy -force $hwh ./ad9226_v4.hwh
+file copy -force $hwh ./ad9226_v41.hwh
 report_cdc -details -file cdc.rpt

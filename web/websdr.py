@@ -29,9 +29,9 @@ from telemetry import Mailbox, Monitor
 from pynq import Clocks, MMIO, Overlay, allocate
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-BIT_PATH = os.path.join(HERE, "ad9226_v4.bit")
+BIT_PATH = os.path.join(HERE, "ad9226_v41.bit")
 if not all(os.path.isfile(BIT_PATH[:-4]+ext) for ext in (".bit",".hwh")):
-    raise RuntimeError("V4 requires its matching ad9226_v4.bit and .hwh")
+    raise RuntimeError("V4.1 requires its matching ad9226_v41.bit and .hwh")
 IQ_C_PATH = os.path.join(HERE, "iq_reader.c")
 IQ_SO_PATH = os.path.join(HERE, "libiq.so")
 
@@ -1021,7 +1021,7 @@ body.full{grid-template-rows:100dvh}
       </div>
     </details>
     <details id="healthPanel">
-      <summary><svg data-icon="chip"></svg>FPGA V4.0 · <span id="healthStatus">等待读数</span><svg data-icon="down"></svg></summary>
+      <summary><svg data-icon="chip"></svg>FPGA V4.1 · <span id="healthStatus">等待读数</span><svg data-icon="down"></svg></summary>
       <div class="group" id="healthRows" style="font-variant-numeric:tabular-nums;font-size:12px"></div>
     </details>
     <div class="tabs"><button id="presetTab" aria-pressed="true"><svg data-icon="list"></svg>频率预设</button>
