@@ -47,7 +47,7 @@ gcc -O3 -ffast-math -fPIC -shared iq_reader.c -pthread -lm -o libiq.so
 
 在仓库根目录，安装 Icarus Verilog、Python 3.9+ 和 NumPy 后执行 `bash tests/run.sh`。另装 Node.js 后可执行 `python3 tests/backend.py`，离线检查模拟 DMA、采样率校准和网页脚本语法。
 
-V4.1 在 V4.0 基础上复用 FIR 乘法器，保持原来的 8 拍延迟。见 [V4.1 实现与验收](docs/V41.md) 和 [V4.0 诊断接口](docs/V4.md)。V4.1 目前已完成本地仿真和单模块 DSP 映射，整机 Vivado 实现与板测待完成。请勿混用不同构建的位流、HWH 和软件。
+V4.1 在 V4.0 基础上复用 FIR 乘法器，保持原来的 8 拍延迟。见 [V4.1 实现与验收](docs/V41.md) 和 [V4.0 诊断接口](docs/V4.md)。V4.1 已完成仿真和 Vivado 2026.2 布线，使用 41/80 DSP，板测待完成。请勿混用不同构建的位流、HWH 和软件。
 
 ## 参考与许可
 

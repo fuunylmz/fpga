@@ -20,7 +20,9 @@ if {[catch {
         }
         open_project ./proj/ebaz_sdr_ddc.xpr
         set failed [glob -nocomplain ./proj/ebaz_sdr_ddc.runs/design_1_*_synth_1/.vivado.error.rst]
-        if {![llength $failed]} {error "No failed IP synthesis found"}
+        if {![llength $failed] && ![llength [glob -nocomplain ./proj/ebaz_sdr_ddc.runs/design_1_*_synth_1/.end.used_ip_cache.rst]]} {
+            error "No failed IP synthesis or cached IP recovery found"
+        }
         foreach marker $failed {
             set iprun [file tail [file dirname $marker]]
             if {[llength [get_runs -quiet $iprun]]!=1} {error "Missing run $iprun"}
@@ -28,7 +30,14 @@ if {[catch {
             reset_run $iprun
             launch_runs $iprun -jobs 1
             wait_on_run $iprun
-            if {![string match "*Complete*" [get_property STATUS [get_runs $iprun]]]} {error "Retry failed $iprun"}
+            set ipstatus [get_property STATUS [get_runs $iprun]]
+            set folder [file dirname $marker]
+            set cached [file isfile [file join $folder .end.used_ip_cache.rst]]
+            puts "Retry $iprun status=$ipstatus cached=$cached"
+            if {[file exists $marker] || ![file isfile [file join $folder .vivado.end.rst]] ||
+                (![string match "*Complete*" $ipstatus] && !$cached)} {
+                error "Retry failed $iprun ($ipstatus)"
+            }
         }
         set jobs 1
         source -encoding utf-8 [file join $base src implement.tcl]
