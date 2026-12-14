@@ -44,3 +44,15 @@ set_property -dict { PACKAGE_PIN V20 IOSTANDARD LVCMOS33 } [get_ports {adc_otr_i
 create_generated_clock -name adc_forward -source [get_pins -hier -filter {NAME =~ */u_oddr_clk/C}] -divide_by 1 [get_ports adc_clk_out]
 set_input_delay -clock adc_forward -min 3.500 [get_ports {adc_data_in[*] adc_otr_in}]
 set_input_delay -clock adc_forward -max 9.500 [get_ports {adc_data_in[*] adc_otr_in}]
+
+# IP101G-DS-R01 section 7.4 MII 100M. Assumptions to verify on the
+# fitted PHY: RX clock/data skew within +/-1 ns, TX round trip 0..2 ns.
+# RX tCO 20..26 ns. TX setup 10 ns, hold 0 ns. Clock goes PHY -> FPGA.
+create_clock -name mii_rx -period 40.000 [get_ports ENET0_GMII_RX_CLK_0]
+create_clock -name mii_tx -period 40.000 [get_ports ENET0_GMII_TX_CLK_0]
+set_input_delay -clock mii_rx -min 19.000 [get_ports {enet0_rxd[*] ENET0_GMII_RX_DV_0}]
+set_input_delay -clock mii_rx -max 27.000 [get_ports {enet0_rxd[*] ENET0_GMII_RX_DV_0}]
+set_output_delay -clock mii_tx -min 0.000 [get_ports {enet0_txd[*] ENET0_GMII_TX_EN_0[*]}]
+set_output_delay -clock mii_tx -max 12.000 [get_ports {enet0_txd[*] ENET0_GMII_TX_EN_0[*]}]
+# The heartbeat drives a standalone LED, with no external sampling clock.
+set_false_path -to [get_ports led_heartbeat]

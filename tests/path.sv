@@ -10,7 +10,7 @@ module path_tb;
  wire wv,wl,iv,il;
  always #5 clk=~clk;
  reg bus=0; always #3.2 bus=~bus;
- ad9226_sdr_core dut(.bus_clk(bus),.adc_clk(clk),.rstn(rst),.adc_data_in(adc),.adc_otr_in(1'b0),
+ ad9226_sdr_core dut(.mon_cmd(32'd0),.bus_clk(bus),.adc_clk(clk),.rstn(rst),.adc_data_in(adc),.adc_otr_in(1'b0),
     .ctrl_in(ctrl),.phase_inc_in(32'h04000000),.m_axis_tready(wr),.m_iq_axis_tready(ir),
     .m_iq_axis_tvalid(iv),.m_iq_axis_tdata(iq),.m_iq_axis_tlast(il),.iq_status(status),.live_sample(live),
     .m_axis_tdata(wb),.m_axis_tlast(wl),.m_axis_tvalid(wv),

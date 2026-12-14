@@ -9,3 +9,4 @@ vvp "$tmp/path"
 python3 tests/check.py
 python3 tests/weak.py
 python3 tests/filter.py
+bash tests/v4.sh

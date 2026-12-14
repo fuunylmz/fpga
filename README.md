@@ -1,4 +1,4 @@
-# EBAZ4205 WebSDR V3
+# EBAZ4205 WebSDR V4.0
 
 基于 Zynq-7010 和 AD9226 的中短波直采接收机。FPGA 完成采样、数字下变频和抽取，板上 ARM 提供浏览器频谱、瀑布图、音频与 FT8 接收解码。仅接收。
 
@@ -32,7 +32,7 @@ build.cmd "F:\AMD\2026.2\Vivado\bin\vivado.bat"
 
 请先核对 [引脚与时序约束](src/ebaz4205.xdc)，尤其是扩展板版本和时钟。需已有支持本板的 Linux / PYNQ 环境、Python 3、NumPy、GCC 和板载网络。仓库不含系统镜像、Vivado 许可或预编译位流。
 
-1. 将 [web](web) 目录完整复制到板卡独立目录，把**同一次构建**的 `ad9226_v3.bit` 和 `ad9226_v3.hwh` 放到 `websdr.py` 旁。
+1. 将 [web](web) 目录完整复制到板卡独立目录，把**同一次构建**的 `ad9226_v4.bit` 和 `ad9226_v4.hwh` 放到 `websdr.py` 旁。
 2. 在板卡该目录编译本机库和解码器。
 
 ```sh
@@ -47,7 +47,7 @@ gcc -O3 -ffast-math -fPIC -shared iq_reader.c -pthread -lm -o libiq.so
 
 在仓库根目录，安装 Icarus Verilog、Python 3.9+ 和 NumPy 后执行 `bash tests/run.sh`。另装 Node.js 后可执行 `python3 tests/backend.py`，离线检查模拟 DMA、采样率校准和网页脚本语法。
 
-V3 曾在 Ubuntu 上用 Vivado 2026.2 构建并在板上运行。Windows 启动脚本尚未在 Windows 上完整综合验证。已有构建报告中 ADC 输入时序依赖连线延时假设，仍有以太网时钟约束警告。数字增益过高可导致 IQ 削波，14 位丢样计数达到 16383 后停止增长。硬件检查建议从适中增益开始。
+V4.0 新增硬件统计、调谐保护和独立轮询。请先读 [V4.0 接口、验证和回退](docs/V4.md)。V3 基线为 `6f7b85b`。V3 与 V4 的位流、HWH 和软件不可混搭。V4 尚需 Vivado 实现和实板验证。
 
 ## 参考与许可
 

@@ -45,8 +45,9 @@ module zoom_ddc(
     zoom_cic qc(clk,rstn,start,running,tick,exponent,mix_q,cq,cq_v);
     wire signed [15:0] fi,fq;
     wire fi_v,fq_v,clip_i,clip_q;
-    zoom_fir ifir(clk,rstn,start,ci_v,ci,gain,fi,fi_v,clip_i);
-    zoom_fir qfir(clk,rstn,start,cq_v,cq,gain,fq,fq_v,clip_q);
+    wire [31:0] unused_i,unused_q;
+    zoom_fir ifir(clk,rstn,start,ci_v,ci,gain,fi,fi_v,clip_i,unused_i);
+    zoom_fir qfir(clk,rstn,start,cq_v,cq,gain,fq,fq_v,clip_q,unused_q);
 
     reg [5:0] warm;
     reg [13:0] count;
@@ -120,7 +121,8 @@ endmodule
 // coefficients Q16, stop band from 0.35 fs_cic. Decimation by two.
 module zoom_fir(
     input wire clk,rstn,start,enable, input wire signed [21:0] x,
-    input wire [3:0] gain, output reg signed [15:0] y,output reg v,clip
+    input wire [3:0] gain, output reg signed [15:0] y,output reg v,clip,
+    output reg [31:0] pre_abs
 );
     function signed [17:0] coeff(input integer i);
         case(i)
@@ -133,6 +135,8 @@ module zoom_fir(
     reg signed [22:0] pair_sum[0:11];
     reg signed [40:0] prod[0:11];
     reg signed [43:0] a[0:5], b[0:2], c,d,total,scaled;
+    // Q8 magnitude of the unscaled (gain=0) result. Align with v/y.
+    reg signed [28:0] base_q8;
     reg half;
     reg [7:0] pipe;
     integer k;
@@ -156,6 +160,8 @@ module zoom_fir(
             if(pipe[4]) begin c<=b[0]+b[1];d<=b[2]; end
             if(pipe[5]) total<=c+d;
             if(pipe[6]) scaled<=(total+(44'sd1<<<(22-gain)))>>>(23-gain);
+            if(pipe[6]) base_q8<=total[43:15];
+            if(pipe[7]) pre_abs<=base_q8[28] ? -{{3{base_q8[28]}},base_q8} : {3'b0,base_q8};
             v<=pipe[7];
             clip<=scaled>32767 || scaled< -32768;
             y<=scaled>32767?16'sh7fff:scaled< -32768?16'sh8000:scaled[15:0];

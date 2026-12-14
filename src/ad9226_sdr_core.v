@@ -4,6 +4,8 @@ module ad9226_sdr_core (
     input  wire        adc_clk,
     input  wire        rstn,
     input  wire        bus_clk,
+    input  wire [31:0] mon_cmd,
+    output wire [31:0] mon_data,
     input  wire [11:0] adc_data_in,
     input  wire        adc_otr_in,
     output wire        adc_clk_out,
@@ -11,6 +13,7 @@ module ad9226_sdr_core (
 
     // axi_gpio_0: ch1 out = ctrl_in, ch2 in = live_sample
     // ctrl_in[0]     : rising edge triggers wideband snapshot burst
+    // ctrl_in[8]     : atomic mode. Write phase, then toggle [3] with gain/source.
     // ctrl_in[7:4]   : ddc_gain (0..12, default 6 if 0)
     // ctrl_in[31:16] : wideband snapshot word count (default 16384 = 32768 samples)
     input  wire [31:0] ctrl_in,
@@ -70,8 +73,14 @@ module ad9226_sdr_core (
         pinc_s1<=phase_inc_in;pinc_s2<=pinc_s1;pinc_old<=pinc_s2;
         if(!rstn) begin ctrl<=0;increment<=0;start_d<=0; end
         else begin
-            if(ctrl_s2==ctrl_old) ctrl<=ctrl_s2;
-            if(pinc_s2==pinc_old) increment<=pinc_s2;
+            // V4 commits the whole tuning tuple at once. WB start is
+            // independent. Legacy direct control remains available for tests.
+            if(ctrl_s2==ctrl_old && pinc_s2==pinc_old) begin
+                if(!ctrl_s2[8] || ctrl_s2[3]!=ctrl[3] || !ctrl[8]) begin
+                    ctrl<=ctrl_s2;
+                    increment<=pinc_s2;
+                end else ctrl[0]<=ctrl_s2[0];
+            end
             start_d<=ctrl[0];
         end
     end
@@ -185,11 +194,14 @@ module ad9226_sdr_core (
 
     // On backpressure, hold all AXI signals and mark the interrupted burst.
     // Software discards a wideband frame with a gap, even if TLAST arrived.
-    reg capturing,half_sel,wb_gap;
+    reg capturing,half_sel,wb_gap,wb_otr;
     reg [15:0] sample_lo,remaining;
     wire wb_slot=!m_axis_tvalid || m_axis_tready;
     always @(posedge adc_clk) begin
-        live_adc<={hb_cnt[23:12],ctrl[2],ctrl[1],wb_gap,otr_reg,raw16};
+        live_adc<={hb_cnt[23:12],ctrl[2],ctrl[1],wb_gap,wb_otr,raw16};
+        // Sticky through DMA completion and until the next accepted start.
+        if(!rstn || (wb_slot && !capturing && ctrl[0] && !start_d)) wb_otr<=0;
+        else if(capturing && otr_reg) wb_otr<=1;
         if(!rstn) begin
             capturing<=0; half_sel<=0;wb_gap<=0;remaining<=0;
             m_axis_tvalid<=0;m_axis_tlast<=0;m_axis_tdata<=0;
@@ -231,29 +243,55 @@ module ad9226_sdr_core (
     rx_mixer mixer(adc_clk,phase,sample,mi,mq);
     zoom_cic ic(adc_clk,rstn,1'b0,&prime,&divider,4'd9,mi,ci,iv);
     zoom_cic qc(adc_clk,rstn,1'b0,&prime,&divider,4'd9,mq,cq,qv);
-    zoom_fir ifir(adc_clk,rstn,1'b0,iv,ci,gain,fi,vi,clip_i);
-    zoom_fir qfir(adc_clk,rstn,1'b0,qv,cq,gain,fq,vq,clip_q);
+    wire [31:0] pre_i,pre_q;
+    zoom_fir ifir(adc_clk,rstn,1'b0,iv,ci,gain,fi,vi,clip_i,pre_i);
+    zoom_fir qfir(adc_clk,rstn,1'b0,qv,cq,gain,fq,vq,clip_q,pre_q);
     reg [5:0] index_iq;
     reg [15:0] packets;
-    reg [13:0] lost;
+    reg [31:0] lost;
+    reg [13:0] legacy_lost;
+    reg [5:0] settling;
+    reg [31:0] prior_phase;
+    reg [5:0] prior_mode;
+    wire [5:0] mode_bits={ctrl[7:4],ctrl[2:1]};
+    wire retune=ctrl[8] && (prior_phase!=increment || prior_mode!=mode_bits);
+    wire pair_valid=vi && vq;
+    wire skip=pair_valid && (retune || settling!=0);
+    wire emit_pair=pair_valid && !skip;
+    always @(posedge adc_clk) begin
+        prior_phase<=increment; prior_mode<=mode_bits;
+        if(!rstn) settling<=0;
+        else if(retune) settling<=pair_valid ? 6'd31 : 6'd32;
+        else if(skip) settling<=settling-1'b1;
+    end
     wire iq_slot=!m_iq_axis_tvalid || m_iq_axis_tready;
     always @(posedge adc_clk) begin
         if(!rstn) begin
-            index_iq<=0;packets<=0;lost<=0;iq_adc<=0;
+            index_iq<=0;packets<=0;lost<=0;legacy_lost<=0;iq_adc<=0;
             m_iq_axis_tvalid<=0;m_iq_axis_tlast<=0;m_iq_axis_tdata<=0;
         end else begin
             if(m_iq_axis_tvalid && m_iq_axis_tready && m_iq_axis_tlast)
                 packets<=packets+1'b1;
             if(iq_slot) begin
-                m_iq_axis_tvalid<=vi && vq;
-                m_iq_axis_tlast<=vi && vq && (&index_iq);
-                if(vi && vq) begin
+                m_iq_axis_tvalid<=emit_pair;
+                m_iq_axis_tlast<=emit_pair && (&index_iq);
+                if(emit_pair) begin
                     m_iq_axis_tdata<={fq,fi};index_iq<=index_iq+1'b1;
                 end
-            end else if(vi && vq && !(&lost)) lost<=lost+1'b1;
-            if(vi && vq) iq_adc<={packets,lost,clip_q,clip_i};
+            end else if(emit_pair) begin
+                lost<=lost+1'b1;
+                if(!(&legacy_lost)) legacy_lost<=legacy_lost+1'b1;
+            end
+            if(pair_valid) iq_adc<={packets,legacy_lost,clip_q,clip_i};
         end
     end
+    rx_monitor monitor(
+        .clk(adc_clk),.bus_clk(bus_clk),.rstn(rstn),.command(mon_cmd),.result(mon_data),
+        .adc(physical),.otr(otr_reg),.iq_valid(pair_valid),.fi(fi),.fq(fq),
+        .clipped(clip_i || clip_q),.stalled(!iq_slot),.dropped(emit_pair && !iq_slot),
+        .accepted(m_iq_axis_tvalid && m_iq_axis_tready),.skipped(skip),.retune(retune),
+        .settling(settling),.active_phase(increment),.active_control(ctrl[7:0]),
+        .wb_otr(wb_otr),.lost(lost),.pre_i(pre_i),.pre_q(pre_q));
     zoom_ddc spectrum(
         .clk(adc_clk), .rstn(rstn), .sample(sample),
         .phase_in(zoom_phase_in), .config_in(zoom_config_in),

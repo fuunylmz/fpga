@@ -25,12 +25,13 @@ from socketserver import ThreadingMixIn
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
+from telemetry import Mailbox, Monitor
 from pynq import Clocks, MMIO, Overlay, allocate
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-BIT_PATH = os.path.join(HERE, "ad9226_v3.bit")
+BIT_PATH = os.path.join(HERE, "ad9226_v4.bit")
 if not all(os.path.isfile(BIT_PATH[:-4]+ext) for ext in (".bit",".hwh")):
-    raise RuntimeError("V3 requires its matching ad9226_v3.bit and .hwh")
+    raise RuntimeError("V4 requires its matching ad9226_v4.bit and .hwh")
 IQ_C_PATH = os.path.join(HERE, "iq_reader.c")
 IQ_SO_PATH = os.path.join(HERE, "libiq.so")
 
@@ -62,7 +63,10 @@ class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
 # 1. Load FPGA Bitstream & Auto-Calibrate 64.000 MHz Sample Clock
 # ----------------------------------------------------------------------
 print("[1/4] Loading FPGA DDC bitstream:", BIT_PATH)
-ol = Overlay(BIT_PATH)
+ol = Overlay(BIT_PATH, download=False)
+if "rx_stats" not in ol.ip_dict:
+    raise RuntimeError("Missing rx_stats in V4 HWH")
+ol.download()
 
 def ip_addr(keyword, fallback):
     for name, info in ol.ip_dict.items():
@@ -118,6 +122,8 @@ print(f"[2/4] Calibrated ADC Fs = {FS_HZ/1e6:.4f} MHz | DDC I/Q = {FS_IQ:.1f} Hz
 # ----------------------------------------------------------------------
 # 2. Compile & Load Fast C MMIO FIFO Reader (native capture required)
 # ----------------------------------------------------------------------
+mailbox = Mailbox(MMIO(ol.ip_dict["rx_stats"]["phys_addr"], 0x10000))
+boot_lost = mailbox.read()["lost"]
 c_lib = None
 if os.path.exists(IQ_C_PATH):
     if not os.path.exists(IQ_SO_PATH) or os.path.getmtime(IQ_C_PATH) > os.path.getmtime(IQ_SO_PATH):
@@ -135,6 +141,10 @@ if os.path.exists(IQ_C_PATH):
             lib.pop_iq.argtypes = [ctypes.POINTER(ctypes.c_int16), ctypes.c_int]
             lib.pop_iq.restype = ctypes.c_int
             lib.c_fft_iq_db.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+            lib.reader_stats.argtypes = [ctypes.POINTER(ctypes.c_uint32)]
+            lib.reader_stats.restype = None
+            lib.iq_tune_barrier.argtypes = []
+            lib.iq_tune_barrier.restype = None
             lib.dropped_iq.restype = ctypes.c_uint
             lib.fir4.argtypes=[ctypes.c_void_p]*3+[ctypes.c_int]*2
             lib.fir4.restype=None
@@ -227,7 +237,7 @@ state = {
     "squelch": -120.0,    # dBFS
     "s_db": -100.0,
     "clip": 0,
-    "iq_pkts": 0, "iq_lost": 0, "test": 0, "bypass": 0,
+    "iq_pkts": 0, "iq_lost_legacy": 0, "test": 0, "bypass": 0,
 }
 
 def design_complex_fir(mode, bw, fs_iq):
@@ -264,23 +274,39 @@ fir_taps_rev = design_complex_fir(state["mode"], state["bw"], FS_IQ)
 
 gpio0_lock = threading.Lock()
 
-def control_word():
-    with state_lock:
-        return ((WB_WORDS << 16) | ((int(state["ddc_gain"]) & 15) << 4)
-                | (state["test"] << 1) | (state["bypass"] << 2))
+# Wideband starts must replay the last committed tuple, even while an HTTP
+# handler is editing state. The strobe is independent of the commit toggle.
+committed_ctrl = 0x100
+committed_phase = None
+tune_serial = 0
 
 def apply_hardware_tune():
+    global committed_ctrl, committed_phase, tune_serial
     with gpio0_lock:
         with state_lock:
-            f = state["freq_hz"]
-        f = max(10000.0, min(f, clock_hz() * 0.499))
-        gpio1.write(0, int(round((f / clock_hz()) * (1 << 32))) & 0xFFFFFFFF)
-        gpio0.write(0, control_word())
+            fs = clock_hz()
+            f = max(10000.0, min(state["freq_hz"], fs * 0.499))
+            base = ((WB_WORDS << 16) | 0x100 | ((int(state["ddc_gain"]) & 15) << 4)
+                    | (state["test"] << 1) | (state["bypass"] << 2))
+        phase = int(round((f / fs) * (1 << 32))) & 0xFFFFFFFF
+        if (committed_ctrl & ~8, committed_phase) == (base, phase):
+            return
+        next_ctrl = base | ((committed_ctrl ^ 8) & 8)
+        gpio1.write(0, phase)
+        gpio0.write(0, next_ctrl)
+        committed_phase, committed_ctrl = phase, next_ctrl
+        c_lib.iq_tune_barrier()
+        tune_serial += 1
 
+if c_lib is None:
+    raise RuntimeError("V4 native FIFO reader unavailable")
+gpio0.write(0, committed_ctrl)
 apply_hardware_tune()
 reset_iq_fifo()
-if c_lib is None or c_lib.start_reader() != 0:
-    raise RuntimeError("V3 native FIFO reader unavailable")
+if c_lib.start_reader() != 0:
+    raise RuntimeError("V4 native FIFO reader failed")
+monitor = Monitor(mailbox, c_lib, boot_lost)
+threading.Thread(target=monitor.run, name="rx-stats", daemon=True).start()
 fft_lock = threading.Lock()
 import struct
 line_cv = threading.Condition()
@@ -355,13 +381,14 @@ def dsp_worker():
     dec_phase = 0
 
     while True:
+        serial = tune_serial
         chunk = read_iq_chunk()
         if chunk is None or len(chunk) == 0:
             time.sleep(0.004)
             continue
 
         with state_lock:
-            gain = (state["ddc_gain"],state["freq_hz"],state["test"],state["bypass"])
+            gain = (state["ddc_gain"],state["freq_hz"],state["test"],state["bypass"],tune_serial)
         if gain != previous_gain:
             # Flush stale history after a retune or source change.
             previous_gain = gain
@@ -432,8 +459,14 @@ def dsp_worker():
                 aud = np.angle(y * np.conj(y_shift)) * 12000.0
 
             # Tap USB before squelch, playback AGC and limiter.
+            health = monitor.status()
+            if serial != tune_serial:
+                continue
             with state_lock:
-                ft_key=(int(state["freq_hz"]),state["bw"],state["ddc_gain"],state["bypass"],state["ppm"],c_lib.dropped_iq()) if mode=="USB" and not state["test"] and FS_AUD==15625 else None
+                ft_key=(int(state["freq_hz"]),state["bw"],state["ddc_gain"],state["bypass"],state["ppm"],
+                        c_lib.dropped_iq(),serial,health["generation"]) if (
+                            mode=="USB" and not state["test"] and FS_AUD==15625
+                            and health["ready"] and not health["stale"] and not health["reader_idle"]) else None
             ft8.feed(aud,ft_key,time.time())
             # Smooth AGC (fast attack, slow release, linear ramp within block)
             aud_rms = float(np.sqrt(np.mean(aud * aud) + 1e-12))
@@ -467,7 +500,7 @@ def dsp_worker():
             with state_lock:
                 state["clip"] = clip_flag
                 state["iq_pkts"] = pkts
-                state["iq_lost"] = (iq_stat >> 2) & 0x3fff
+                state["iq_lost_legacy"] = (iq_stat >> 2) & 0x3fff
                 state["reader_lost"] = lost
                 cur_sdb = state["s_db"]
 
@@ -477,7 +510,7 @@ def dsp_worker():
                     "span_khz": round(FS_IQ / 1000.0, 2),
                     "s_db": cur_sdb,
                     "clip": clip_flag,
-                    "pkts": pkts, "lost": lost, "fpga_lost": (iq_stat >> 2) & 0x3fff,
+                    "pkts": pkts, "lost": lost, "fpga_lost": monitor.status().get("runtime_lost"),
                 }
 
 
@@ -505,7 +538,7 @@ def wb_worker():
             dma.write(0x48, wb_phys)
             dma.write(0x58, WB_BYTES)
             with gpio0_lock:
-                base = control_word()
+                base = committed_ctrl
                 gpio0.write(0, base)
                 gpio0.write(0, base | 1)
                 gpio0.write(0, base)
@@ -986,6 +1019,10 @@ body.full{grid-template-rows:100dvh}
         <label class="control">电平下限<input id="floor" type="range" min="-160" max="-20" value="-130"><output for="floor"></output></label>
         <button id="reset">恢复自动显示</button>
       </div>
+    </details>
+    <details id="healthPanel">
+      <summary><svg data-icon="chip"></svg>FPGA V4.0 · <span id="healthStatus">等待读数</span><svg data-icon="down"></svg></summary>
+      <div class="group" id="healthRows" style="font-variant-numeric:tabular-nums;font-size:12px"></div>
     </details>
     <div class="tabs"><button id="presetTab" aria-pressed="true"><svg data-icon="list"></svg>频率预设</button>
       <button id="favTab" aria-pressed="false"><svg data-icon="star"></svg>我的收藏</button>
@@ -1894,6 +1931,37 @@ function clock() {$('utc').textContent=new Date().toISOString().slice(11,19)+' U
 clock();setInterval(clock,1000);
 volume(100);renderStations(false);syncUI();
 
+function showHealth(h){
+  const unavailable=!h||h.stale||!h.ready;
+  const status=unavailable?'统计不可用':h.reader_idle?'读线程无数据':h.segment?'统计有中断':
+    h.runtime_lost||h.reader_lost||h.fifo_resets?'有丢样或复位':'运行期未记录丢样';
+  $('healthStatus').textContent=status;
+  const box=$('healthRows');box.replaceChildren();
+  if(unavailable){box.textContent=h?.error||'等待有效快照';return}
+  const fmt=x=>x==null?'—':Number(x).toFixed(1);
+  const rows=[['启动丢样 / 对',h.startup_lost],['运行丢样 / 对',h.runtime_lost],
+    ['ARM 队列丢样 / 对',h.reader_lost],['FIFO 异常复位',h.fifo_resets],
+    ['硬件调谐跳过 / 对',h.totals.muted],['软件调谐丢弃 / 对',h.tune_discard],
+    ['ADC 过载 / 点',h.totals.otr],['ADC ≥95% / 点',h.totals.near],
+    ['IQ 削波 / 对',h.totals.clip],['FIFO / 队列峰值',h.fifo_high+' / '+h.queue_high],
+    ['最长读取间隔',fmt(h.max_gap_us/1000)+' ms'],['统计中断',h.segment]];
+  if(h.window_valid)rows.push(['窗口 ADC 最小 / 最大',h.adc_min+' / '+h.adc_max],
+    ['ADC 直流 / 交流 RMS',fmt(h.adc_dc)+' / '+fmt(h.adc_ac_rms)],
+    ['IQ 峰值 / RMS',fmt(h.iq_peak)+' / '+fmt(h.iq_rms)],
+    ['增益前峰值',fmt(h.pre_peak)]);
+  for(const [label,val] of rows){
+    const row=document.createElement('div'),num=document.createElement('span');
+    row.className='row';row.style.justifyContent='space-between';
+    num.textContent=val;row.append(label,num);box.append(row);
+  }
+}
+async function healthPoll(){
+  if(!document.hidden){
+    try{showHealth(await getJSON('/api/health'))}catch{showHealth(null)}
+  }
+  setTimeout(healthPoll,$('healthPanel').open?500:2000);
+}
+healthPoll();
 let online=false,nextSync=0;
 function statusLabel(text,warning) {
   $('status').textContent=text;$('status').classList.toggle('warn',warning);
@@ -2237,6 +2305,9 @@ class WebSDRHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
+        if path == "/api/health":
+            self._send_json(monitor.status())
+            return
         if path == "/api/ft8log":
             try: offset=int(parse_qs(parsed.query).get("offset",["0"])[0])
             except ValueError:
@@ -2316,6 +2387,10 @@ class WebSDRHandler(BaseHTTPRequestHandler):
         elif path == "/api/state":
             with state_lock:
                 out = dict(state)
+            health = monitor.status()
+            out["health"] = health
+            out["iq_lost"] = health.get("runtime_lost") if health["ready"] and not health["stale"] else None
+            out["reader_lost"] = health.get("reader_lost")
             out["spectrum"] = scan_update({})
             out["fs_mhz"] = clock_hz() / 1e6
             out["fs_iq"] = clock_hz() / CIC_DECIM

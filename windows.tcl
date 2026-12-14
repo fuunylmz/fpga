@@ -5,12 +5,12 @@ if {[catch {
     if {[file exists proj] || [file exists out]} {error "Expected a fresh build directory"}
     if {![string match "2026.2*" [version -short]]} {error "Use Vivado 2026.2 for this project"}
     if {![llength [get_parts -quiet xc7z010clg400-1]]} {error "Install Zynq-7000 device support"}
-    foreach filename {ad9226_sdr_core.v zoom_ddc.v rx_dds.v ebaz4205.xdc build_ddc.tcl} {
+    foreach filename {ad9226_sdr_core.v rx_monitor.v zoom_ddc.v rx_dds.v ebaz4205.xdc build_ddc.tcl} {
         file copy [file join $base src $filename] [file join $job $filename]
     }
     source -encoding utf-8 [file join $job build_ddc.tcl]
     cd [file join $job out]
-    foreach f {ad9226_v3.bit ad9226_v3.hwh timing.rpt adc_timing.rpt utilization.rpt route.rpt cdc.rpt} {
+    foreach f {ad9226_v4.bit ad9226_v4.hwh timing.rpt adc_timing.rpt utilization.rpt route.rpt cdc.rpt} {
         if {![file isfile $f] || [file size $f] < 1} {error "Missing or empty: $f"}
     }
     report_methodology -file methodology.rpt

@@ -8,6 +8,13 @@
  *   gcc -O3 -ffast-math -shared -fPIC iq_reader.c -lm -o libiq.so
  */
 #include <stdint.h>
+#include <time.h>
+#include <pthread.h>
+#include <string.h>
+
+static pthread_mutex_t qlock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned bad_resets=0, fifo_high=0, ring_high=0, max_gap_us=0;
+static unsigned batches=0, flush_passes=0, guard=0, tune_discard=0;
 #include <stdlib.h>
 #include <math.h>
 #include <fcntl.h>
@@ -52,12 +59,15 @@ void iq_reset(void) {
 int iq_read_samples(int16_t *out_iq, int max_samples) {
     if (!fifo_ptr) return -1;
     int total = 0;
+    unsigned max_occ=0, bad=0;
     while (total + 64 <= max_samples) {
         uint32_t occ = fifo_ptr[REG_RDFO] & 0x7FFFFF;
+        if (occ > max_occ) max_occ=occ;
         if (occ < 128) break;
         uint32_t rlr_bytes = fifo_ptr[REG_RLR] & 0x7FFFFF;
         uint32_t words = rlr_bytes >> 2;
-        if (words == 0 || words > 64 || words > (occ - 32)) {
+        if (words == 0 || words > 64 || (rlr_bytes & 3) || words > (occ - 32)) {
+            bad=1;
             fifo_ptr[REG_RDFR] = 0x000000A5;
             fifo_ptr[REG_ISR]  = 0xFFFFFFFF;
             break;
@@ -70,6 +80,10 @@ int iq_read_samples(int16_t *out_iq, int max_samples) {
             total++;
         }
     }
+    pthread_mutex_lock(&qlock);
+    if (max_occ>fifo_high) fifo_high=max_occ;
+    bad_resets+=bad;
+    pthread_mutex_unlock(&qlock);
     return total;
 }
 
@@ -189,28 +203,68 @@ int c_fft_iq_db(const int16_t *iq_in, int n, int start_bin, int span_bins,
     return 0;
 }
 
-#include <pthread.h>
-#include <string.h>
 #define CAP 32768u
-static pthread_mutex_t qlock = PTHREAD_MUTEX_INITIALIZER;
 static int16_t queue_iq[CAP*2];
 static unsigned rd=0,wr=0,lost=0;
+// Called after a tuning commit. Discard an in-flight batch, then drain
+// to the low-water mark. Two more packets cover the partial packet/CDC.
+void iq_tune_barrier(void) {
+    pthread_mutex_lock(&qlock);
+    tune_discard+=wr-rd;
+    rd=wr;
+    flush_passes=2;
+    guard=0;
+    pthread_mutex_unlock(&qlock);
+}
+
+void reader_stats(uint32_t *s) {
+    pthread_mutex_lock(&qlock);
+    s[0]=lost; s[1]=bad_resets; s[2]=fifo_high; s[3]=ring_high;
+    s[4]=max_gap_us; s[5]=batches; s[6]=tune_discard;
+    s[7]=wr-rd; s[8]=(flush_passes!=0 || guard!=0);
+    pthread_mutex_unlock(&qlock);
+}
+
+static void enqueue(const int16_t *tmp, unsigned n) {
+    // qlock held. A full-size batch does not prove that the FIFO drained.
+    if (flush_passes) {
+        tune_discard+=n;
+        if (flush_passes==2 || n<8192) flush_passes--;
+        if (!flush_passes) guard=256;
+        return;
+    }
+    if (guard) {
+        unsigned skip=guard<n?guard:n;
+        guard-=skip; n-=skip; tmp+=2*skip; tune_discard+=skip;
+    }
+    if (!n) return;
+    if (wr-rd+n>CAP) {
+        lost+=wr-rd+n-CAP;
+        rd=wr+n-CAP;
+    }
+    unsigned pos=wr%CAP, a=n>CAP-pos?CAP-pos:n;
+    memcpy(queue_iq+2*pos,tmp,4*a);
+    memcpy(queue_iq,tmp+2*a,4*(n-a));
+    wr+=n;
+    if (wr-rd>ring_high) ring_high=wr-rd;
+    batches++;
+}
+
 static void *drain(void *unused) {
+    (void)unused;
     int16_t tmp[8192*2];
+    uint64_t prev=0;
     for(;;) {
         int n=iq_read_samples(tmp,8192);
-        if(n>0) {
-            pthread_mutex_lock(&qlock);
-            if(wr-rd+n>CAP) {
-                lost+=wr-rd+n-CAP;
-                rd=wr+n-CAP;
-            }
-            unsigned pos=wr%CAP, a=(unsigned)n>CAP-pos?CAP-pos:(unsigned)n;
-            memcpy(queue_iq+2*pos,tmp,4*a);
-            memcpy(queue_iq,tmp+2*a,4*(n-a));
-            wr+=n;
-            pthread_mutex_unlock(&qlock);
-        }
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC,&ts);
+        uint64_t now=(uint64_t)ts.tv_sec*1000000+ts.tv_nsec/1000;
+        pthread_mutex_lock(&qlock);
+        if (prev && now-prev>max_gap_us)
+            max_gap_us=now-prev>UINT32_MAX?UINT32_MAX:(unsigned)(now-prev);
+        prev=now;
+        if (n>=0) enqueue(tmp,(unsigned)n);
+        pthread_mutex_unlock(&qlock);
         usleep(5000);
     }
     return NULL;
@@ -224,7 +278,8 @@ int start_reader(void) {
 int pop_iq(int16_t *dst,int lim) {
     pthread_mutex_lock(&qlock);
     unsigned n=wr-rd;
-    if(n<1536)n=0; if(n>(unsigned)lim)n=lim;
+    if(n<1536)n=0;
+    if(n>(unsigned)lim)n=lim;
     unsigned pos=rd%CAP,a=n>CAP-pos?CAP-pos:n;
     memcpy(dst,queue_iq+2*pos,4*a);
     memcpy(dst+2*a,queue_iq,4*(n-a));

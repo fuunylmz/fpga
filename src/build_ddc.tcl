@@ -1,6 +1,7 @@
 create_project -force ebaz_sdr_ddc ./proj -part xc7z010clg400-1
 add_files -norecurse ./rx_dds.v
 add_files -norecurse ./zoom_ddc.v
+add_files -norecurse ./rx_monitor.v
 add_files -norecurse ./ad9226_sdr_core.v
 add_files -fileset constrs_1 -norecurse ./ebaz4205.xdc
 
@@ -30,6 +31,7 @@ set_property -dict [list \
 
 set clkwiz [create_bd_cell -type ip -vlnv [lindex [get_ipdefs xilinx.com:ip:clk_wiz:*] 0] clk_wiz_0]
 set_property -dict [list \
+    CONFIG.PRIM_SOURCE {No_buffer} \
     CONFIG.PRIM_IN_FREQ {100.000} \
     CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {64.000} \
     CONFIG.USE_LOCKED {true} \
@@ -114,6 +116,10 @@ set_property -dict [list \
     CONFIG.C_ALL_INPUTS_2 {1} \
 ] $gpio1
 
+# Dedicated telemetry mailbox. HWH resolves its address, never guess it.
+set monitor [create_bd_cell -type ip -vlnv [lindex [get_ipdefs xilinx.com:ip:axi_gpio:*] 0] rx_stats]
+set_property -dict [list CONFIG.C_IS_DUAL {1} CONFIG.C_GPIO_WIDTH {32} CONFIG.C_GPIO2_WIDTH {32} CONFIG.C_ALL_OUTPUTS {1} CONFIG.C_ALL_INPUTS_2 {1}] $monitor
+
 set sdr [create_bd_cell -type module -reference ad9226_sdr_core sdr_core_0]
 connect_bd_net [get_bd_pins ps7/FCLK_CLK0] [get_bd_pins sdr_core_0/bus_clk]
 
@@ -180,6 +186,10 @@ connect_bd_net [get_bd_pins slice_txd/Dout]       [get_bd_ports enet0_txd]
 connect_bd_net [get_bd_pins ps7/ENET0_GMII_TX_EN] [get_bd_ports ENET0_GMII_TX_EN_0]
 
 # SDR core connections
+connect_bd_net [get_bd_pins ps7/FCLK_CLK0] [get_bd_pins rx_stats/s_axi_aclk]
+connect_bd_net [get_bd_pins rst_100m/peripheral_aresetn] [get_bd_pins rx_stats/s_axi_aresetn]
+connect_bd_net [get_bd_pins rx_stats/gpio_io_o] [get_bd_pins sdr_core_0/mon_cmd]
+connect_bd_net [get_bd_pins sdr_core_0/mon_data] [get_bd_pins rx_stats/gpio2_io_i]
 connect_bd_net [get_bd_ports adc_data_in]   [get_bd_pins sdr_core_0/adc_data_in]
 connect_bd_net [get_bd_ports adc_otr_in]    [get_bd_pins sdr_core_0/adc_otr_in]
 connect_bd_net [get_bd_ports adc_clk_out]   [get_bd_pins sdr_core_0/adc_clk_out]
@@ -201,6 +211,7 @@ apply_bd_automation -rule xilinx.com:bd_rule:processing_system7 -config {make_ex
 apply_bd_automation -rule xilinx.com:bd_rule:axi4 -config {Clk_master {/ps7/FCLK_CLK0 (100 MHz)} Clk_slave {/ps7/FCLK_CLK0 (100 MHz)} Clk_xbar {/ps7/FCLK_CLK0 (100 MHz)} Master {/ps7/M_AXI_GP0} Slave {/axi_dma_0/S_AXI_LITE} intc_ip {New AXI Interconnect} master_apm {0}} [get_bd_intf_pins axi_dma_0/S_AXI_LITE]
 apply_bd_automation -rule xilinx.com:bd_rule:axi4 -config {Clk_master {/ps7/FCLK_CLK0 (100 MHz)} Clk_slave {/ps7/FCLK_CLK0 (100 MHz)} Clk_xbar {/ps7/FCLK_CLK0 (100 MHz)} Master {/ps7/M_AXI_GP0} Slave {/axi_gpio_0/S_AXI} intc_ip {Auto} master_apm {0}} [get_bd_intf_pins axi_gpio_0/S_AXI]
 apply_bd_automation -rule xilinx.com:bd_rule:axi4 -config {Clk_master {/ps7/FCLK_CLK0 (100 MHz)} Clk_slave {/ps7/FCLK_CLK0 (100 MHz)} Clk_xbar {/ps7/FCLK_CLK0 (100 MHz)} Master {/ps7/M_AXI_GP0} Slave {/axi_gpio_1/S_AXI} intc_ip {Auto} master_apm {0}} [get_bd_intf_pins axi_gpio_1/S_AXI]
+apply_bd_automation -rule xilinx.com:bd_rule:axi4 -config {Clk_master {/ps7/FCLK_CLK0 (100 MHz)} Clk_slave {/ps7/FCLK_CLK0 (100 MHz)} Clk_xbar {/ps7/FCLK_CLK0 (100 MHz)} Master {/ps7/M_AXI_GP0} Slave {/rx_stats/S_AXI} intc_ip {Auto} master_apm {0}} [get_bd_intf_pins rx_stats/S_AXI]
 apply_bd_automation -rule xilinx.com:bd_rule:axi4 -config {Clk_master {/ps7/FCLK_CLK0 (100 MHz)} Clk_slave {/ps7/FCLK_CLK0 (100 MHz)} Clk_xbar {/ps7/FCLK_CLK0 (100 MHz)} Master {/ps7/M_AXI_GP0} Slave {/axi_fifo_iq/S_AXI} intc_ip {Auto} master_apm {0}} [get_bd_intf_pins axi_fifo_iq/S_AXI]
 apply_bd_automation -rule xilinx.com:bd_rule:axi4 -config {Clk_master {/ps7/FCLK_CLK0 (100 MHz)} Clk_slave {/ps7/FCLK_CLK0 (100 MHz)} Clk_xbar {/ps7/FCLK_CLK0 (100 MHz)} Master {/axi_dma_0/M_AXI_S2MM} Slave {/ps7/S_AXI_HP0} intc_ip {New AXI SmartConnect} master_apm {0}} [get_bd_intf_pins ps7/S_AXI_HP0]
 
@@ -244,11 +255,20 @@ foreach stage {ctrl_s1 pinc_s1 cfg_meta phase_meta} {
 }
 if {[llength $ep]<100 || [llength $ep]>128} {error "Unexpected number of inputs"}
 set_max_delay -datapath_only 8.0 -from [get_clocks clk_fpga_0] -to $ep
-# Only the two toggle synchronizers and the handshake-held status bus.
+# Limit the mailbox crossing paths without disabling datapath timing.
+set adc_clock [get_clocks -of_objects [get_pins -hier -filter {NAME =~ */u_oddr_clk/C}]]
+set bus_clock [get_clocks clk_fpga_0]
+if {[llength $adc_clock]!=1 || [llength $bus_clock]!=1} {error "Clock topology mismatch"}
+set mon_sync [get_cells -hier -regexp {.*sdr_core_0/inst/monitor/(req_meta|done_meta)_reg}]
+set mon_words [get_cells -hier -regexp {.*sdr_core_0/inst/monitor/held_bank_reg\[[0-9]+\]}]
+if {[llength $mon_sync]!=2 || [llength $mon_words]<640} {error "Check monitor CDC endpoints"}
+set_max_delay -datapath_only 8.0 -from [concat $bus_clock $adc_clock] -to $mon_sync
+set_max_delay -datapath_only 8.0 -from $mon_words -to $bus_clock
+
 set toggles [get_cells -hier -regexp {.*sdr_core_0/inst/(ack_meta|push_meta)_reg}]
 set held [get_cells -hier -regexp {.*sdr_core_0/inst/held_status_reg\[[0-9]+\]}]
 if {[llength $toggles]!=2 || [llength $held]<60} {error "Check status CDC endpoints"}
-set_max_delay -datapath_only 8.0 -from [get_clocks {clk_fpga_0 clk_out1_design_1_clk_wiz_0_0}] -to $toggles
+set_max_delay -datapath_only 8.0 -from [concat $bus_clock $adc_clock] -to $toggles
 set_max_delay -datapath_only 8.0 -from $held -to [get_clocks clk_fpga_0]
 phys_opt_design -directive AggressiveExplore
 set adc_inputs [get_ports {adc_data_in[*] adc_otr_in}]
@@ -260,13 +280,20 @@ foreach port $adc_inputs {
     }
 }
 report_timing -from $adc_inputs -delay_type min_max -max_paths 26 -file adc_timing.rpt
+report_methodology -file postroute_methodology.rpt
+report_clock_interaction -file clock_interaction.rpt
+report_utilization -hierarchical -file hierarchy.rpt
+check_timing -verbose -file check_timing.rpt
+foreach c {mii_rx mii_tx} {
+    if {[llength [get_clocks -quiet $c]]!=1} {error "Missing $c"}
+}
 report_timing_summary -report_unconstrained -file timing.rpt
 report_route_status -file route.rpt
 set wns [get_property SLACK [get_timing_paths -max_paths 1]]
 set whs [get_property SLACK [get_timing_paths -delay_type min -max_paths 1]]
 puts "FINAL wns=$wns whs=$whs"
 if {![string is double -strict $wns] || ![string is double -strict $whs] || $wns<0 || $whs<0} {error "timing failed"}
-write_bitstream -force ad9226_v3.bit
+write_bitstream -force ad9226_v4.bit
 report_utilization -file utilization.rpt
-file copy -force $hwh ./ad9226_v3.hwh
+file copy -force $hwh ./ad9226_v4.hwh
 report_cdc -details -file cdc.rpt

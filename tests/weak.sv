@@ -11,7 +11,7 @@ module bench;
   wire [31:0] iq,wb;
   wire valid, last, wv,wl;
   reg ready=1;
-  ad9226_sdr_core dut(.bus_clk(clk),.zoom_phase_in(32'd0),.zoom_config_in(32'd0),.m_zoom_axis_tready(1'b1),.adc_clk(clk),.rstn(rst),.adc_data_in(din),.adc_otr_in(1'b0),
+  ad9226_sdr_core dut(.mon_cmd(32'd0),.bus_clk(clk),.zoom_phase_in(32'd0),.zoom_config_in(32'd0),.m_zoom_axis_tready(1'b1),.adc_clk(clk),.rstn(rst),.adc_data_in(din),.adc_otr_in(1'b0),
     .ctrl_in(ctrl),.phase_inc_in(inc),.m_axis_tready(ready),.m_iq_axis_tready(ready),
     .m_iq_axis_tvalid(valid),.m_iq_axis_tdata(iq),.m_iq_axis_tlast(last),
     .m_axis_tdata(wb),.m_axis_tlast(wl),.m_axis_tvalid(wv));
