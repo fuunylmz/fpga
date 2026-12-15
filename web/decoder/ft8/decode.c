@@ -44,15 +44,15 @@ static float max4(float a, float b, float c, float d);
 static void heapify_down(ftx_candidate_t heap[], int heap_size);
 static void heapify_up(ftx_candidate_t heap[], int heap_size);
 
-static void ftx_normalize_logl(float* log174);
+static bool ftx_normalize_logl(float* log174);
 static void ft4_extract_symbol(const WF_ELEM_T* wf, float* logl);
-static void ft8_extract_symbol(const WF_ELEM_T* wf, float* logl);
+static void ft8_extract_symbol(const WF_ELEM_T* wf, float* logl, bool linear);
 static void ft8_decode_multi_symbols(const WF_ELEM_T* wf, int num_bins, int n_syms, int bit_idx, float* log174);
 
 static const WF_ELEM_T* get_cand_mag(const ftx_waterfall_t* wf, const ftx_candidate_t* candidate)
 {
-    int offset = candidate->time_offset;
-    offset = (offset * wf->time_osr) + candidate->time_sub;
+    // A candidate may start before the slot. Add only checked absolute blocks.
+    int offset = candidate->time_sub;
     offset = (offset * wf->freq_osr) + candidate->freq_sub;
     offset = (offset * wf->num_bins) + candidate->freq_offset;
     return wf->mag + offset;
@@ -63,7 +63,7 @@ static int ft8_sync_score(const ftx_waterfall_t* wf, const ftx_candidate_t* cand
     int score = 0;
     int num_average = 0;
 
-    // Get the pointer to symbol 0 of the candidate
+    // Get the candidate bin in waterfall block zero
     const WF_ELEM_T* mag_cand = get_cand_mag(wf, candidate);
 
     // Compute average score over sync symbols (m+k = 0-7, 36-43, 72-79)
@@ -80,7 +80,7 @@ static int ft8_sync_score(const ftx_waterfall_t* wf, const ftx_candidate_t* cand
                 break;
 
             // Get the pointer to symbol 'block' of the candidate
-            const WF_ELEM_T* p8 = mag_cand + (block * wf->block_stride);
+            const WF_ELEM_T* p8 = mag_cand + (block_abs * wf->block_stride);
 
             // Weighted difference between the expected and all other symbols
             // Does not work as well as the alternative score below
@@ -129,7 +129,7 @@ static int ft4_sync_score(const ftx_waterfall_t* wf, const ftx_candidate_t* cand
     int score = 0;
     int num_average = 0;
 
-    // Get the pointer to symbol 0 of the candidate
+    // Get the candidate bin in waterfall block zero
     const WF_ELEM_T* mag_cand = get_cand_mag(wf, candidate);
 
     // Compute average score over sync symbols (block = 1-4, 34-37, 67-70, 100-103)
@@ -146,7 +146,7 @@ static int ft4_sync_score(const ftx_waterfall_t* wf, const ftx_candidate_t* cand
                 break;
 
             // Get the pointer to symbol 'block' of the candidate
-            const WF_ELEM_T* p4 = mag_cand + (block * wf->block_stride);
+            const WF_ELEM_T* p4 = mag_cand + (block_abs * wf->block_stride);
 
             int sm = kFT4_Costas_pattern[m][k]; // Index of the expected bin
 
@@ -252,7 +252,7 @@ int ftx_find_candidates(const ftx_waterfall_t* wf, int num_candidates, ftx_candi
 
 static void ft4_extract_likelihood(const ftx_waterfall_t* wf, const ftx_candidate_t* cand, float* log174)
 {
-    const WF_ELEM_T* mag = get_cand_mag(wf, cand); // Pointer to 4 magnitude bins of the first symbol
+    const WF_ELEM_T* mag = get_cand_mag(wf, cand); // Pointer to 4 magnitude bins in waterfall block zero
 
     // Go over FSK tones and skip Costas sync symbols
     for (int k = 0; k < FT4_ND; ++k)
@@ -271,14 +271,14 @@ static void ft4_extract_likelihood(const ftx_waterfall_t* wf, const ftx_candidat
         }
         else
         {
-            ft4_extract_symbol(mag + (sym_idx * wf->block_stride), log174 + bit_idx);
+            ft4_extract_symbol(mag + (block * wf->block_stride), log174 + bit_idx);
         }
     }
 }
 
 static void ft8_extract_likelihood(const ftx_waterfall_t* wf, const ftx_candidate_t* cand, float* log174)
 {
-    const WF_ELEM_T* mag = get_cand_mag(wf, cand); // Pointer to 8 magnitude bins of the first symbol
+    const WF_ELEM_T* mag = get_cand_mag(wf, cand); // Pointer to 8 magnitude bins in waterfall block zero
 
     // Go over FSK tones and skip Costas sync symbols
     for (int k = 0; k < FT8_ND; ++k)
@@ -298,12 +298,12 @@ static void ft8_extract_likelihood(const ftx_waterfall_t* wf, const ftx_candidat
         }
         else
         {
-            ft8_extract_symbol(mag + (sym_idx * wf->block_stride), log174 + bit_idx);
+            ft8_extract_symbol(mag + (block * wf->block_stride), log174 + bit_idx, wf->freq_osr == 4);
         }
     }
 }
 
-static void ftx_normalize_logl(float* log174)
+static bool ftx_normalize_logl(float* log174)
 {
     // Compute the variance of log174
     float sum = 0;
@@ -317,11 +317,13 @@ static void ftx_normalize_logl(float* log174)
     float variance = (sum2 - (sum * sum * inv_n)) * inv_n;
 
     // Normalize log174 distribution and scale it with experimentally found coefficient
+    if (!(variance > 0) || !isfinite(variance)) return false;
     float norm_factor = sqrtf(24.0f / variance);
     for (int i = 0; i < FTX_LDPC_N; ++i)
     {
         log174[i] *= norm_factor;
     }
+    return true;
 }
 
 bool ftx_decode_candidate(const ftx_waterfall_t* wf, const ftx_candidate_t* cand, int max_iterations, ftx_message_t* message, ftx_decode_status_t* status)
@@ -336,7 +338,7 @@ bool ftx_decode_candidate(const ftx_waterfall_t* wf, const ftx_candidate_t* cand
         ft8_extract_likelihood(wf, cand, log174);
     }
 
-    ftx_normalize_logl(log174);
+    if (!ftx_normalize_logl(log174)) return false;
 
     uint8_t plain174[FTX_LDPC_N]; // message bits (0/1)
     bp_decode(log174, max_iterations, plain174, &status->ldpc_errors);
@@ -466,7 +468,7 @@ static void ft4_extract_symbol(const WF_ELEM_T* wf, float* logl)
 }
 
 // Compute unnormalized log likelihood log(p(1) / p(0)) of 3 message bits (1 FSK symbol)
-static void ft8_extract_symbol(const WF_ELEM_T* wf, float* logl)
+static void ft8_extract_symbol(const WF_ELEM_T* wf, float* logl, bool linear)
 {
     // Cleaned up code for the simple case of n_syms==1
 #if 1
@@ -474,7 +476,8 @@ static void ft8_extract_symbol(const WF_ELEM_T* wf, float* logl)
 
     for (int j = 0; j < 8; ++j)
     {
-        s2[j] = WF_ELEM_MAG(wf[kFT8_Gray_map[j]]);
+        float db = WF_ELEM_MAG(wf[kFT8_Gray_map[j]]);
+        s2[j] = linear ? expf(0.11512925465f * db) : db;
     }
 
     logl[0] = max4(s2[4], s2[5], s2[6], s2[7]) - max4(s2[0], s2[1], s2[2], s2[3]);

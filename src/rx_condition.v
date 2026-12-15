@@ -95,7 +95,8 @@ module rx_level(
     end
     wire [6:0] maximum={ceiling,2'b0}+{ceiling,1'b0};
     reg [6:0] age,candidate,chosen;
-    reg [10:0] quiet;
+    reg [13:0] quiet;
+    reg ample;
     reg signed [43:0] hold_i,hold_q;
     wire [43:0] ai=raw_i[43] ? -raw_i : raw_i;
     wire [43:0] aq=raw_q[43] ? -raw_q : raw_q;
@@ -108,7 +109,9 @@ module rx_level(
     // 3 dB or 9 dB of headroom. Both I and Q use the same coefficient.
     wire too_hot=peak>(more_margin ? safe_peak>>1 : safe_peak);
     wire [6:0] spare=candidate-steps;
-    wire release_now=spare>=12 ? quiet>=255 : quiet>=2047;
+    // 62.5 kpair/s. Qualify a full 4-step reserve for 262 ms.
+    // With ample headroom, check every 16 ms for faster recovery.
+    wire release_now=(&quiet) || (ample && spare>=12 && (&quiet[9:0]));
     reg signed [15:0] mult;
     // I and Q share one multiplier pipeline and one serial shifter.
     // Q37 product needs a right shift of 25..37. Remove 24 low bits
@@ -125,7 +128,7 @@ module rx_level(
     always @(posedge clk) begin
         done<=0;
         if(!rstn) begin
-            steps<=0; changes<=0; quiet<=0; age<=0; follow<=0;
+            ample<=0; steps<=0; changes<=0; quiet<=0; age<=0; follow<=0;
             yi<=0; yq<=0; ci<=0; cq<=0;
         end else begin
             if(!enable || retune) begin
@@ -142,14 +145,16 @@ module rx_level(
                   74:begin
                     chosen<=candidate;
                     if(follow && !retune && enable) begin
+                        // A single low-amplitude sample cannot force fast recovery.
+                        ample <= spare>=12 && (ample || quiet[9:0]==0);
                         if(candidate<steps) begin
                             steps<=candidate; changes<=changes+1'b1; quiet<=0;
-                        end else if(spare>=2 && release_now) begin
+                        end else if(spare>=4 && release_now) begin
                             steps<=steps+1'b1; chosen<=steps+1'b1;
                             changes<=changes+1'b1; quiet<=0;
                         end else begin
                             chosen<=steps;
-                            quiet<=spare>=2 ? quiet+1'b1 : 0;
+                            quiet<=spare>=4 ? quiet+1'b1 : 0;
                         end
                     end
                   end

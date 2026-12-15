@@ -52,7 +52,7 @@ module condition_tb;
     if(steps!=27 || yi!=22627 || yq!=-22627 || ci || cq) $fatal(1,"attack %d %d %d",steps,yi,yq);
     deep=1; pair;
     if(steps!=21 || yi!=11313 || yq!=-11313) $fatal(1,"deep %d %d",steps,yi);
-    i=0; q=0; repeat(255) pair;
+    i=0; q=0; repeat(1023) pair;
     if(steps!=21) $fatal(1,"early release");
     pair;
     if(steps!=22) $fatal(1,"fast release");
@@ -60,10 +60,26 @@ module condition_tb;
     if(steps!=1 || yq< -11585 || cq) $fatal(1,"Q-driven gain");
     q=-(44'sd50000<<<23); pair;
     if(steps!=0 || yq!=-32768 || !cq || ci) $fatal(1,"unavoidable saturation");
-    deep=0; limit=1; q=0; repeat(2047) pair;
+    deep=0; limit=1; q=0; repeat(16383) pair;
     if(steps!=0) $fatal(1,"slow release early");
     pair;
     if(steps!=1) $fatal(1,"slow release");
+    // At steps=1, candidate 4 leaves only three steps of margin.
+    i=44'sd120000000000; repeat(16400) pair;
+    if(steps!=1) $fatal(1,"hysteresis");
+    // Repeated 48 ms fades with a loud crest must not pump gain.
+    i=0; repeat(5) begin
+        repeat(3000) pair;
+        i=44'sd170000000000; pair;
+        if(steps!=1 || ci) $fatal(1,"gain pumping");
+        i=0;
+    end
+    limit=12; i=44'sd170000000000; pair;
+    i=44'sd100000000000; repeat(1023) pair;
+    i=0; pair;
+    if(steps!=1) $fatal(1,"single quiet sample triggered fast release");
+    repeat(1024) pair;
+    if(steps!=2) $fatal(1,"sustained headroom recovery");
     for(n=0;n<128;n=n+1) begin
         limit=1+$urandom_range(11,0); deep=n%2; restart;
         i=$signed($random); q=$signed($random);

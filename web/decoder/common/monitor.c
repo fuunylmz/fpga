@@ -67,7 +67,11 @@ void monitor_init(monitor_t* me, const monitor_config_t* cfg)
     for (int i = 0; i < me->nfft; ++i)
     {
         // window[i] = 1;
-        me->window[i] = me->fft_norm * hann_i(i, me->nfft);
+        // Pad on the left so the two-symbol analysis window still ends at "now".
+        int length = (cfg->protocol == FTX_PROTOCOL_FT8 && cfg->freq_osr == 4)
+                         ? 2 * me->block_size : me->nfft;
+        int pos = i - me->nfft + length;
+        me->window[i] = pos < 0 ? 0 : me->fft_norm * hann_i(pos, length);
         // me->window[i] = blackman_i(i, me->nfft);
         // me->window[i] = hamming_i(i, me->nfft);
         // me->window[i] = (i < len_window) ? hann_i(i, len_window) : 0;

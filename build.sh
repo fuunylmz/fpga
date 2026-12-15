@@ -14,5 +14,5 @@ cp src/*.v src/*.tcl src/*.xdc "$build/"
 echo "Build $build"
 cd "$build"
 vivado -mode batch -source build_ddc.tcl
-test -s out/ad9226_v43.bit && test -s out/ad9226_v43.hwh || exit 1
-echo "V4.3 $build/out"
+test -s out/ad9226_v45.bit && test -s out/ad9226_v45.hwh || exit 1
+echo "V4.5 $build/out"

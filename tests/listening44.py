@@ -38,6 +38,24 @@ for mode,bw,tone in [('USB',2800,1500),('LSB',3300,-1700),('CW',500,700),('NFM',
         assert m.update(iq,12000,taps,dict(h,**change),3,True,12)['input_dbfs'] is None
     assert m.update(iq,512,taps,h,4,True,12)['input_dbfs'] is None
 
+from unittest.mock import patch
+h.update(gain_steps=48,gain_changes=0)
+with patch('listening.time.monotonic') as clock:
+    clock.return_value=1.
+    base=m.update(sig*256,12000,taps,h,5,True,12)
+    h.update(gain_steps=54,gain_changes=1,delta={'gain_changes':1})
+    clock.return_value=1.2
+    assert m.update(sig,512,taps,h,5,True,12)==dict(base,meter_status='hold')
+    h.update(delta={})
+    assert m.update(sig,512,taps,h,5,True,12)['meter_status']=='hold'
+    assert m.update(sig*512,12000,taps,h,5,True,12)==base
+    h.update(delta={'gain_changes':1})
+    clock.return_value=3.
+    assert m.update(sig,512,taps,h,5,True,12)['noise_dbfs'] is None
+    h.update(delta={})
+    assert m.update(sig*512,12000,taps,h,5,True,12)==base
+    assert m.update(sig,512,taps,h,6,True,12)['noise_dbfs'] is None
+print('PASS gain change hold, expiry, input-referred averaging, retune')
 rate=15625
 a=Listening(rate)
 t=np.arange(4*rate)/rate

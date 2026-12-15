@@ -9,6 +9,7 @@ class FT8:
     def __init__(self,root,log=True):
         self.exe=os.path.join(root,'ft8rx')
         self.lock=threading.Lock()
+        self.deep=True
         self.jobs=queue.Queue(maxsize=1)
         self.key=None
         self.buf=np.zeros(self.size,dtype='<f4')
@@ -74,7 +75,7 @@ class FT8:
             self.phase='waiting' if self.partial else 'collecting'
             if self.n==self.size:
                 if not self.partial:
-                    try:self.jobs.put_nowait((self.generation,self.slot,key[0],self.buf.tobytes()))
+                    try:self.jobs.put_nowait((self.generation,self.slot,key[0],self.buf.tobytes(),self.deep))
                     except queue.Full:self.phase='busy'
                 self.slot+=15
                 self.partial=False
@@ -83,11 +84,14 @@ class FT8:
 
     def worker(self):
         while True:
-            gen,slot,freq,raw=self.jobs.get()
+            gen,slot,freq,raw,deep=self.jobs.get()
             start=time.monotonic()
-            rows=[];err=False
+            rows=[];err=False;stats={}
             try:
-                result=subprocess.run([self.exe],input=raw,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10,check=True)
+                result=subprocess.run([self.exe]+(["--deep"] if deep else []),input=raw,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10,check=True)
+                for line in result.stderr.splitlines():
+                    if line.startswith(b'STATS '):
+                        stats=dict(zip(('found','attempts','extra','limited'),map(int,line.split()[1:])))
                 for line in result.stdout.decode('ascii',errors='replace').splitlines():
                     hz,score,snr,dt,msg=line.split('\t',4)
                     snr=float(snr)
@@ -98,11 +102,11 @@ class FT8:
                 rows=[];err=True
             with self.lock:
                 if gen!=self.generation:continue
-                self.report=dict(utc=slot,count=len(rows),error=err,ms=round(1000*(time.monotonic()-start)))
+                self.report=dict(utc=slot,count=len(rows),error=err,deep=deep,ms=round(1000*(time.monotonic()-start)),**stats)
                 self.rows=(rows+self.rows)[:150]
             self.save(rows)
 
     def status(self):
         with self.lock:
-            return dict(now=time.time(),log_error=self.log_error,phase=self.phase if self.ready else 'missing',last=self.report,
+            return dict(deep=self.deep,now=time.time(),log_error=self.log_error,phase=self.phase if self.ready else 'missing',last=self.report,
                         freq=self.key[0] if self.key else 0,rows=self.rows)

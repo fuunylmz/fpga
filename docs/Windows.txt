@@ -1,5 +1,5 @@
-﻿EBAZ4205 WebSDR V4.3 | Windows 编译
-仓库包含 V4.3 的 FPGA 及 WebSDR 源码，不含许可或预编译位流。编译不需要连接板卡。
+﻿EBAZ4205 WebSDR V4.5 | Windows 编译
+仓库包含 V4.5 的 FPGA 及 WebSDR 源码，不含许可或预编译位流。编译不需要连接板卡。
 1. 在 x86-64 Windows 11 24H2 或 25H2 安装 AMD Vivado 2026.2（含 Zynq-7000 设备支持）。Basic 免费年度许可支持本芯片。通过 Vivado License Manager 为本机申请、加载许可。原云主机的绑定许可不能直接沿用。
 下载 https://www.amd.com/en/support/downloads/adaptive-socs-and-fpgas/development-tools/2026-2.html
 许可 https://www.amd.com/en/products/software/adaptive-socs-and-fpgas/vivado/vivado-licensing-options.html
@@ -7,5 +7,5 @@
 也可在 CMD 指定路径，例如 build.cmd "D:\AMD\2026.2\Vivado\bin\vivado.bat"
 3. 每次新建 b数字_数字 目录，复制源文件并生成工程。默认串行构建。项目文件在该目录的 proj\ebaz_sdr_ddc.xpr。编辑时请修改 EBAZ\src 内的源文件，下次构建才会生效。
 4. 成功后检查 out\SUCCESS.txt、timing.rpt、adc_timing.rpt、cdc.rpt、methodology.rpt、drc.rpt 和 route.rpt。最终 bit 由布线后检查点运行物理优化并生成，直接用 GUI 默认生成流程不完全相同。SUCCESS 代表脚本检查通过，仍要审查时钟和未约束路径等警告。
-5. 只使用同一次 out 里的 ad9226_v43.bit 和 ad9226_v43.hwh。注意不是 .bit 和 .hwh 各取一个旧版。此包不会连接或烧写板卡。网口依赖 FPGA，试机前请保留旧版和串口恢复手段。
+5. 只使用同一次 out 里的 ad9226_v45.bit 和 ad9226_v45.hwh。注意不是 .bit 和 .hwh 各取一个旧版。此包不会连接或烧写板卡。网口依赖 FPGA，试机前请保留旧版和串口恢复手段。
 6. 失败请看本次 b目录中的 vivado.log；如子任务失败，另看 proj\ebaz_sdr_ddc.runs\impl_1\runme.log 或 synth_1\runme.log。校验失败时不要使用已有输出。

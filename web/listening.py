@@ -1,5 +1,6 @@
-"""V4.4 receive measurements and optional playback-only processing."""
+"""V4.5 receive measurements and optional playback-only processing."""
 import math
+import time
 import numpy as np
 
 
@@ -19,12 +20,13 @@ class ChannelMeter:
         self.freq = np.fft.fftfreq(self.size, 1.0/rate)
         self.key = None
         self.last = None
+        self.updated = None
         self.power = None
         self.reading = empty_meter()
         self.samples = 0
 
     def reset(self, status='warming'):
-        self.last = self.power = None
+        self.last = self.power = self.updated = None
         self.reading = empty_meter(status)
         self.samples = 0
         return self.reading
@@ -38,13 +40,12 @@ class ChannelMeter:
             return self.reset('unavailable')
         if health['delta'].get('clip_sent'):
             return self.reset('clipped')
-        if automatic and health['delta'].get('gain_changes'):
-            return self.reset('changing')
         steps = health['gain_steps'] if automatic else manual*6
-        key = (serial, health['generation'], steps, health['gain_changes'])
+        key = (serial, health['generation'], automatic, manual)
         if self.key != key or self.last is not taps:
             self.reset()
             self.key, self.last = key, taps
+            self.gain_key = None
             # Undo reversal used by fir4. Use actual filter energy including skirts.
             self.response = np.abs(np.fft.fft(taps[::-1], self.size))**2
             self.area = float(self.response.sum())
@@ -52,6 +53,23 @@ class ChannelMeter:
             # Avoid the channel, transition bands and the outer CIC rolloff.
             self.reference = ((self.response < 0.001*self.response.max()) &
                               (np.abs(self.freq) < min(14500, self.rate*0.233)))
+        now = time.monotonic()
+        gain_key = (steps, health['gain_changes'])
+        changing = automatic and health['delta'].get('gain_changes')
+        transition = changing or self.gain_key != gain_key
+        if transition:
+            self.samples = 0
+            self.gain_key = gain_key
+        if self.updated is not None and now-self.updated > 1.5:
+            self.power = self.updated = None
+            self.reading = empty_meter()
+        if transition:
+            if self.updated is not None:
+                self.reading = dict(self.reading, meter_status='hold')
+            elif changing:
+                self.reading = empty_meter('changing')
+        if changing:
+            return self.reading
         self.samples += count
         if self.samples < max(self.size, int(.16*self.rate)):
             return self.reading
@@ -63,9 +81,16 @@ class ChannelMeter:
         measured = np.array([np.dot(mag,self.response),density*self.area])/self.norm
         if not np.all(np.isfinite(measured)) or measured.min() <= 0:
             return self.reset('unavailable')
-        self.power = measured if self.power is None else .65*self.power+.35*measured
+        # Average only input-referred powers across gain changes.
+        measured /= 2.0**(steps/3.0)
+        if self.power is None:
+            self.power = measured
+        else:
+            a = np.array([.35,.12])
+            self.power += a*(measured-self.power)
+        self.updated = now
         total,noise = self.power
-        db = 10*np.log10(self.power/(32768.0**2))-steps*(20*math.log10(2)/6)
+        db = 10*np.log10(self.power/(32768.0**2))
         ratio = total/noise-1
         self.reading = dict(input_dbfs=round(float(db[0]),1), noise_dbfs=round(float(db[1]),1),
                             snr_db=round(10*math.log10(ratio),1) if ratio>.25 else None,

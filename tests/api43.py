@@ -52,7 +52,7 @@ lib.dropped_iq.return_value=0
 lib.reader_stats.side_effect=reader_stats
 with tempfile.TemporaryDirectory() as td:
     env=dict(__file__=td+'/websdr.py',__name__='mock_rx')
-    for f in ['ad9226_v43.bit','ad9226_v43.hwh','iq_reader.c','libiq.so']:(Path(td)/f).touch()
+    for f in ['ad9226_v45.bit','ad9226_v45.hwh','iq_reader.c','libiq.so']:(Path(td)/f).touch()
     code=(root/'websdr.py').read_text().split('threading.Thread(target=dsp_worker,')[0]
     with patch.dict(sys.modules,{'pynq':pynq}),patch.object(ctypes,'CDLL',return_value=lib),patch.object(threading.Thread,'start'):
         exec(compile(code,'websdr.py','exec'),env)
@@ -92,7 +92,10 @@ with tempfile.TemporaryDirectory() as td:
     result=state_query('/api/tune?nr=2&anf=1')
     assert result['nr']==2 and result['anf']==1 and serial==env['tune_serial']
     assert state_query('/api/health')['meter']['meter_status']=='unavailable'
-    for q in ('nr=3','anf=-1','nr=1&nr=2','anf='):
+    assert state_query('/api/ft8')['deep']
+    state_query('/api/tune?ft_deep=0')
+    assert not state_query('/api/ft8')['deep'] and env['tune_serial']==serial
+    for q in ('ft_deep=2','ft_deep=','ft_deep=0&ft_deep=1','nr=3','anf=-1','nr=1&nr=2','anf='):
         handler=env['WebSDRHandler'].__new__(env['WebSDRHandler'])
         handler.path='/api/tune?'+q
         handler.send_error=MagicMock()

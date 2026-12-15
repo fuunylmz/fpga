@@ -99,7 +99,7 @@ if __name__=="__main__":
  print("Web UI syntax OK")
  import re
  names=re.findall(r'\bid="([^"]+)"',HTML.split('<script>')[0])
- for name in ('snrRead','noiseRead','meterNote','gainNow','sTxt','anf','nr','gain','deep','notchRead'):
+ for name in ('ftDepth','snrRead','noiseRead','meterNote','gainNow','sTxt','anf','nr','gain','deep','notchRead'):
     assert names.count(name)==1,name
  render=HTML[HTML.index('function showHealth('):HTML.index('async function healthPoll(')]
  subprocess.run(['node'],input=('''
@@ -117,8 +117,12 @@ if __name__=="__main__":
  assert.equal($("snrRead").textContent,"8.2 dB");
  assert.equal($("noiseRead").textContent,"-113.5 dBFS");
  assert.equal($("notchRead").textContent,"1221 Hz");
+ h.meter.meter_status="hold";
+ showHealth(h);
+ assert.equal($("noiseRead").textContent,"-113.5 dBFS");
+ assert($("meterNote").textContent.includes("保持"));
  showHealth(null);
  assert.equal($("snrRead").textContent,"—");
  assert.equal($("sTxt").textContent,"— dBFS");
  ''').encode(),check=True)
- print("PASS WebSDR V4.4 meter DOM bindings, live updates and loss of telemetry")
+ print("PASS WebSDR V4.5 meter DOM bindings, live updates and loss of telemetry")

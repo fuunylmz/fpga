@@ -30,9 +30,9 @@ from listening import ChannelMeter, Listening, empty_meter
 from pynq import Clocks, MMIO, Overlay, allocate
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-BIT_PATH = os.path.join(HERE, "ad9226_v43.bit")
+BIT_PATH = os.path.join(HERE, "ad9226_v45.bit")
 if not all(os.path.isfile(BIT_PATH[:-4]+ext) for ext in (".bit",".hwh")):
-    raise RuntimeError("V4.4 requires its matching ad9226_v43.bit and .hwh")
+    raise RuntimeError("V4.5 requires its matching ad9226_v45.bit and .hwh")
 IQ_C_PATH = os.path.join(HERE, "iq_reader.c")
 IQ_SO_PATH = os.path.join(HERE, "libiq.so")
 
@@ -1070,7 +1070,7 @@ body.full{grid-template-rows:100dvh}
       </div>
     </details>
     <details id="healthPanel">
-      <summary><svg data-icon="chip"></svg>WebSDR V4.4 · <span id="healthStatus">等待读数</span><svg data-icon="down"></svg></summary>
+      <summary><svg data-icon="chip"></svg>WebSDR V4.5 · <span id="healthStatus">等待读数</span><svg data-icon="down"></svg></summary>
       <div class="group" id="healthRows" style="font-variant-numeric:tabular-nums;font-size:12px"></div>
     </details>
     <div class="tabs"><button id="presetTab" aria-pressed="true"><svg data-icon="list"></svg>频率预设</button>
@@ -1106,6 +1106,7 @@ body.full{grid-template-rows:100dvh}
   <div id="ftHandle" title="上下拖动调整高度，双击恢复"></div>
   <div class="dxHead">
     <b>FT8</b><select id="ftBand" aria-label="接收频段"></select>
+    <select id="ftDepth" aria-label="FT8 解码深度" title="共享设置，下一次提交的时隙生效"><option value="1">弱信号</option><option value="0">标准</option></select>
     <button id="ftTune" title="切换共享接收机到所选频率 USB 3.3 kHz">接收 USB</button>
     <div class="dxTabs"><button data-tab="live">实时</button><button data-tab="log">日志</button><button data-tab="map">地图</button></div>
     <div class="grow"></div><span id="ftClock"></span>
@@ -1321,6 +1322,7 @@ async function flush() {
     notify('调谐未确认，正在重新同步');
   } finally {writing=false}
 }
+$('ftDepth').onchange=e=>tune({ft_deep:+e.target.value});
 function tune(changes) {
   if(!online) {notify('接收机未连接');syncUI();return}
   if('freq' in changes) {
@@ -1995,19 +1997,20 @@ function showHealth(h){
     h.runtime_lost||h.reader_lost||h.fifo_resets?'有丢样或复位':'运行期未记录丢样';
   $('healthStatus').textContent=status;
   const m=unavailable||h.reader_idle?null:h.meter;
-  const ok=m?.meter_status==='ok';
+  const held=m?.meter_status==='hold';
+  const ok=held||m?.meter_status==='ok';
   $('gainNow').textContent=unavailable?'':'DDC +'+h.gain_db.toFixed(1)+' dB';
   $('sTxt').textContent=ok?m.input_dbfs.toFixed(1)+' dBFS':'— dBFS';
   $('sbar').style.clipPath='inset(0 '+(ok?clamp((-30-m.input_dbfs)/1.2,0,100):100)+'% 0 0)';
   $('snrRead').textContent=ok&&m.snr_db!=null?m.snr_db.toFixed(1)+' dB':'—';
   $('noiseRead').textContent=ok?m.noise_dbfs.toFixed(1)+' dBFS':'—';
-  $('meterNote').textContent=ok?'等效带宽 '+Math.round(m.enbw_hz)+' Hz':
+  $('meterNote').textContent=held?'增益变化 · 读数保持':ok?'等效带宽 '+Math.round(m.enbw_hz)+' Hz':
     ({clipped:'削波',warming:'测量中',changing:'增益调整中'})[m?.meter_status]||'读数不可用';
   $('notchRead').textContent=receiver.mode==='CW'?'CW 旁路':!receiver.anf?'':h?.notch_hz?h.notch_hz+' Hz':'未锁定';
   const box=$('healthRows');box.replaceChildren();
   if(unavailable){box.textContent=h?.error||'等待有效快照';return}
   const fmt=x=>x==null?'—':Number(x).toFixed(1);
-  const rows=[['FPGA 固件','V4.3'],['启动丢样 / 对',h.startup_lost],['运行丢样 / 对',h.runtime_lost],
+  const rows=[['FPGA 固件','V4.5'],['启动丢样 / 对',h.startup_lost],['运行丢样 / 对',h.runtime_lost],
     ['ARM 队列丢样 / 对',h.reader_lost],['FIFO 异常复位',h.fifo_resets],
     ['硬件调谐跳过 / 对',h.totals.muted],['软件调谐丢弃 / 对',h.tune_discard],
     ['ADC 过载 / 点',h.totals.otr],['ADC ≥95% / 点',h.totals.near],
@@ -2278,6 +2281,7 @@ async function loadDX(){
 async function readFT(epoch){
  try{
   const s=await getJSON('/api/ft8');
+  if(document.activeElement!==$('ftDepth'))$('ftDepth').value=s.deep?'1':'0';
   if(epoch!==dxEpoch)return;
   const left=15-s.now%15;
   $('ftClock').textContent=dxUTC(s.now)+' UTC · '+Math.ceil(left)+'s';
@@ -2285,7 +2289,8 @@ async function readFT(epoch){
   const r=s.last;
   $('ftState').textContent=s.phase==='missing'?'解码器未就绪':s.phase==='usb'?'选择频段后点「接收 USB」 · 请关闭内部自测':
     (s.freq/1e6).toFixed(4)+' MHz · '+(s.phase==='waiting'?'等待下个时隙':'接收中')+
-    (r.utc?' · '+dxUTC(r.utc)+(r.error?' 失败':' 解出 '+r.count+' 条 · '+r.ms+' ms'):' · 每 15 秒解码')+(s.log_error?' · 存盘异常':'');
+    (r.utc?' · '+dxUTC(r.utc)+(r.error?' 失败':' 解出 '+r.count+' 条 · '+r.ms+' ms · '+(r.deep?'弱信号':'标准')+
+      (r.attempts!=null?' · 尝试 '+r.attempts+'/'+r.found+' · 补解 '+r.extra+(r.limited?' · 达时限':''):'')):' · 每 15 秒解码')+(s.log_error?' · 存盘异常':'');
   const stamp=JSON.stringify(s.rows);
   if(stamp!==dxStamp){
     dxStamp=stamp;dxLive=s.rows.map(dxParse);
@@ -2477,7 +2482,8 @@ class WebSDRHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/tune":
             qs = parse_qs(parsed.query,keep_blank_values=True)
-            if (("nr" in qs and qs["nr"] not in (["0"],["1"],["2"]))
+            if (("ft_deep" in qs and qs["ft_deep"] not in (["0"],["1"]))
+                    or ("nr" in qs and qs["nr"] not in (["0"],["1"],["2"]))
                     or ("anf" in qs and qs["anf"] not in (["0"],["1"]))):
                 self.send_error(400, "Invalid audio controls")
                 return
@@ -2502,6 +2508,8 @@ class WebSDRHandler(BaseHTTPRequestHandler):
                         return
                     state["ppm"] = ppm
                     re_hw = True
+                if "ft_deep" in qs:
+                    ft8.deep = qs["ft_deep"][0]=="1"
                 for option in ("nr","anf"):
                     if option in qs:
                         state[option] = int(qs[option][0])
