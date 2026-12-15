@@ -11,7 +11,7 @@ module tb;
  wire v,l,audio,a_last,wv,wl;
  integer n,rate,amp,stall,bin,gain,j,fd,received=0,words=0,sounds=0;
  reg [31:0] held; reg held_l,waiting=0;
- reg [31:0] ctrl=32'h00400080;
+ reg [31:0] ctrl=32'h00400880;
  reg bus=0; always #3.2 bus=~bus;
  ad9226_sdr_core dut(.mon_cmd(32'd0),.bus_clk(bus),.adc_clk(clk),.rstn(rst),.adc_data_in(adc),.adc_otr_in(1'b0),
     .ctrl_in(ctrl),.phase_inc_in(32'h40000000),.m_axis_tready(1'b1),.m_iq_axis_tready(1'b1),

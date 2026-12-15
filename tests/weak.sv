@@ -25,7 +25,7 @@ module bench;
     if(!$value$plusargs("stall=%d",stall))stall=0;
     inc=$rtoi(lo*4294967296.0/64000000.0+0.5);
     if(!$value$plusargs("opts=%d",opts))opts=0;
-    ctrl=(gain<<4) | (64<<16) | opts;
+    ctrl=(gain<<4) | (64<<16) | 32'h800 | opts;
     if (!$value$plusargs("file=%s",input_file)) $finish;
     $readmemh(input_file,samples);
     repeat(15) @(negedge clk);
@@ -41,7 +41,7 @@ module bench;
       end
       if(wv&&ready)wide=wide+1;
     end
-    $display("Stats %d %d %d %d",dut.blanked,dut.gain_changes,dut.gain,dut.monitor.clipped_count);
+    $display("Stats %d %d %d %d",dut.blanked,dut.gain_changes,dut.gain,dut.monitor.clip_sent);
     $display("Accepted %d %d",count,wide);$finish;
   end
 endmodule

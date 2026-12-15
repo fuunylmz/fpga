@@ -7,7 +7,7 @@ module fir41_tb;
     wire vr, v, cr, c;
     wire [31:0] pr, p;
     fir_v40 reference(clk,rstn,start,enable,x,gain,yr,vr,cr,pr);
-    zoom_fir dut(clk,rstn,start,enable,x,gain,y,v,c,p);
+    zoom_fir dut(clk,rstn,start,enable,x,gain,y,v,c,p,);
     always #5 clk=~clk;
     integer n, e, i, seed=410, checked=0, pos=0, neg=0, normal=0;
     reg odd=0;

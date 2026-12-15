@@ -10,7 +10,7 @@ module rx_monitor(
     input wire clipped, stalled, dropped, accepted, skipped, retune,
     input wire [5:0] settling, input wire [31:0] active_phase,
     input wire [7:0] active_control, input wire wb_otr,
-    input wire [31:0] blanked, gain_changes, input wire [5:0] level_state,
+    input wire [31:0] blanked, gain_changes, input wire [17:0] level_state, input wire pending_clip,rx_ready,
     input wire [31:0] lost, input wire [31:0] pre_i, pre_q
 );
     (* ASYNC_REG="TRUE" *) reg req_meta=0, req_sync=0, done_meta=0, done_sync=0;
@@ -25,7 +25,7 @@ module rx_monitor(
     wire take = rstn && !in_reset && req_sync!=done;
     // Never reset the toggles on an ADC clock relock. The next snapshot
     // carries a new epoch even if the software poll missed the entire reset.
-    localparam WORDS=27;
+    localparam WORDS=31;
     (* KEEP="TRUE" *) reg [WORDS*32-1:0] held_bank;
     reg [WORDS*32-1:0] bank;
     always @(posedge bus_clk) begin
@@ -36,11 +36,12 @@ module rx_monitor(
         end
     end
     always @* begin
-        if(command[4:0]==0) result={24'h534404,7'd1,ack};
+        if(command[4:0]==0) result={24'h534404,7'd2,ack};
         else if(command[4:0]<=WORDS) result=bank[(command[4:0]-1)*32+:32];
         else result=0;
     end
 
+    reg [31:0] waiting,clip_wait,clip_mute,clip_sent;
     reg [31:0] ticks, produced, sent, clipped_count, otr_count, near_count;
     reg [31:0] stall_cycles, tune_count, muted, tune_at;
     reg [31:0] window_ticks, window_iq, peak_before;
@@ -71,6 +72,7 @@ module rx_monitor(
 
     always @(posedge clk) begin
         if(!rstn) begin
+            waiting<=0; clip_wait<=0; clip_mute<=0; clip_sent<=0;
             ticks<=0; produced<=0; sent<=0; clipped_count<=0;
             otr_count<=0; near_count<=0; stall_cycles<=0;
             tune_count<=0; muted<=0; tune_at<=0;
@@ -82,7 +84,15 @@ module rx_monitor(
             if(adc>=1946 || adc<=-1946) near_count<=near_count+1'b1;
             if(stalled) stall_cycles<=stall_cycles+1'b1;
             if(iq_valid) produced<=produced+1'b1;
-            if(accepted) sent<=sent+1'b1;
+            if(iq_valid && !rx_ready) begin
+                waiting<=waiting+1'b1;
+                if(clipped) clip_wait<=clip_wait+1'b1;
+            end
+            if(skipped && clipped) clip_mute<=clip_mute+1'b1;
+            if(accepted) begin
+                sent<=sent+1'b1;
+                if(pending_clip) clip_sent<=clip_sent+1'b1;
+            end
             if(iq_valid && clipped) clipped_count<=clipped_count+1'b1;
             if(skipped) muted<=muted+1'b1;
             if(retune) begin
@@ -95,7 +105,11 @@ module rx_monitor(
                 done<=req_sync;
                 held_bank[24*32+:32]<=blanked;
                 held_bank[25*32+:32]<=gain_changes;
-                held_bank[26*32+:32]<={26'b0,level_state};
+                held_bank[26*32+:32]<={14'b0,level_state};
+                held_bank[27*32+:32]<=waiting;
+                held_bank[28*32+:32]<=clip_wait;
+                held_bank[29*32+:32]<=clip_mute;
+                held_bank[30*32+:32]<=clip_sent;
                 held_bank[ 0*32+:32]<=ticks;
                 held_bank[ 1*32+:32]<=lost;
                 held_bank[ 2*32+:32]<=produced;

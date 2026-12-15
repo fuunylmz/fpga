@@ -46,8 +46,9 @@ module zoom_ddc(
     wire signed [15:0] fi,fq;
     wire fi_v,fq_v,clip_i,clip_q;
     wire [31:0] unused_i,unused_q;
-    zoom_fir ifir(clk,rstn,start,ci_v,ci,gain,fi,fi_v,clip_i,unused_i);
-    zoom_fir qfir(clk,rstn,start,cq_v,cq,gain,fq,fq_v,clip_q,unused_q);
+    wire signed [43:0] raw_i,raw_q;
+    zoom_fir ifir(clk,rstn,start,ci_v,ci,gain,fi,fi_v,clip_i,unused_i,raw_i);
+    zoom_fir qfir(clk,rstn,start,cq_v,cq,gain,fq,fq_v,clip_q,unused_q,raw_q);
 
     reg [5:0] warm;
     reg [13:0] count;
@@ -122,7 +123,7 @@ endmodule
 module zoom_fir(
     input wire clk,rstn,start,enable, input wire signed [21:0] x,
     input wire [3:0] gain, output reg signed [15:0] y,output reg v,clip,
-    output reg [31:0] pre_abs
+    output reg [31:0] pre_abs, output wire signed [43:0] raw_total
 );
     function signed [17:0] coeff(input integer i);
         case(i)
@@ -139,6 +140,7 @@ module zoom_fir(
     reg signed [17:0] weight[0:3];
     (* use_dsp = "yes" *) reg signed [40:0] product[0:3];
     reg signed [43:0] acc[0:3], left, right, total, scaled;
+    assign raw_total=total; // Stable at v until next reduction.
     reg signed [28:0] base_q8;
     reg half;
     reg [7:0] pipe;

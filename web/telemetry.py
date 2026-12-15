@@ -5,14 +5,14 @@ import time
 import threading
 
 MASK = 0xffffffff
-MAGIC = 0x53440402
+MAGIC = 0x53440404
 COUNTERS = ("ticks", "lost", "produced", "sent", "otr", "near", "clip",
             "stall_cycles", "tunes", "muted")
 READER = ("reader_lost", "fifo_resets", "fifo_high", "queue_high", "max_gap_us",
           "batches", "tune_discard", "queued", "flushing")
 
 
-ALL_COUNTERS = COUNTERS + ("blanked", "gain_changes")
+ALL_COUNTERS = COUNTERS + ("blanked", "gain_changes", "wait_pairs", "clip_wait", "clip_mute", "clip_sent")
 
 
 def signed(x, bits):
@@ -20,11 +20,14 @@ def signed(x, bits):
 
 
 def unpack(w):
-    if len(w) != 27:
+    if len(w) != 31:
         raise ValueError("short monitor snapshot")
     s = dict(zip(COUNTERS, w))
     s.update(blanked=w[24], gain_changes=w[25], effective_gain=w[26] & 15,
              nb_active=bool(w[26] & 16), auto_active=bool(w[26] & 32))
+    s.update(rx_ready=bool(w[26]&64), gain_steps=(w[26]>>7)&127,
+             gain_db=round(((w[26]>>7)&127)*20*math.log10(2)/6,2),
+             wait_pairs=w[27], clip_wait=w[28], clip_mute=w[29], clip_sent=w[30])
     n, m = w[13:15]
     s.update(tune_at=w[10], epoch=w[11] >> 16, control=(w[11] >> 8) & 255,
              frame_otr=bool(w[11] & 128), settling=w[11] & 63,
@@ -65,7 +68,7 @@ class Mailbox:
         self.gpio.write(0, req)
         self.wait()
         words = []
-        for index in range(1, 28):
+        for index in range(1, 32):
             self.gpio.write(0, req | index)
             words.append(int(self.gpio.read(8)))
         return unpack(words)

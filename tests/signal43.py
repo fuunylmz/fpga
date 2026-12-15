@@ -28,9 +28,12 @@ with tempfile.TemporaryDirectory() as directory:
     for name,x in [('clean',clean),('pulse',pulse),('strong',np.rint(2123+wave*100).astype(int))]:
         np.savetxt(tmp/(name+'.hex'),x,fmt='%03x')
     with cf.ThreadPoolExecutor(4) as pool:
-        (ref,_),(noisy,_),(filtered,nb),(strong,auto)=pool.map(run,[
-            ('clean',0x108,8),('pulse',0x108,8),('pulse',0x308,8),('strong',0x508,12)])
-    assert nb[0]==len(pulse[80000::8000])*8 and nb[1:]==[0,8,0]
-    ratio=10*np.log10(np.sum((noisy-ref)**2)/max(1,np.sum((filtered-ref)**2)))
+        (ref,_),(noisy,_),(delayed,base),(filtered,nb),(strong,auto)=pool.map(run,[
+            ('clean',0x108,8),('pulse',0x108,8),('clean',0x308,8),('pulse',0x308,8),('strong',0x508,12)])
+    assert nb[0]==len(pulse[80000::8000])*7 and nb[1:]==[0,8,0]
+    # The enabled NB buffers 16 ADC clocks even on an impulse-free signal.
+    # Compare each run to the clean reference through the SAME delay.
+    assert base[0]==0
+    ratio=10*np.log10(np.sum((noisy-ref)**2)/max(1,np.sum((filtered-delayed)**2)))
     print('Simulated IQ error power reduction %.2f dB'%ratio)
-    assert ratio>15 and 1<=auto[2]<12 and auto[1]>0 and np.abs(strong).max()<24576
+    assert ratio>15 and 1<=auto[2]<12 and auto[1]>0 and auto[3]==0 and np.abs(strong).max()<=23170

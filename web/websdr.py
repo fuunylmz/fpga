@@ -29,9 +29,9 @@ from telemetry import Mailbox, Monitor
 from pynq import Clocks, MMIO, Overlay, allocate
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-BIT_PATH = os.path.join(HERE, "ad9226_v42.bit")
+BIT_PATH = os.path.join(HERE, "ad9226_v43.bit")
 if not all(os.path.isfile(BIT_PATH[:-4]+ext) for ext in (".bit",".hwh")):
-    raise RuntimeError("V4.2 requires its matching ad9226_v42.bit and .hwh")
+    raise RuntimeError("V4.3 requires its matching ad9226_v43.bit and .hwh")
 IQ_C_PATH = os.path.join(HERE, "iq_reader.c")
 IQ_SO_PATH = os.path.join(HERE, "libiq.so")
 
@@ -233,7 +233,7 @@ state = {
     "freq_hz": 7200000.0,
     "mode": "AM",
     "bw": 4500.0,
-    "nb": 0, "auto_gain": 0,
+    "nb": 0, "auto_gain": 0, "nb_wide": 0, "nb_sens": 0, "deep": 0,
     "ddc_gain": 6,        # 1..12 (6 = 64x / +36 dB CIC bit-shift gain)
     "squelch": -120.0,    # dBFS
     "s_db": -100.0,
@@ -287,7 +287,8 @@ def apply_hardware_tune():
         with state_lock:
             fs = clock_hz()
             f = max(10000.0, min(state["freq_hz"], fs * 0.499))
-            base = ((WB_WORDS << 16) | 0x100 | ((int(state["ddc_gain"]) & 15) << 4)
+            base = ((WB_WORDS << 16) | 0x900 | ((int(state["ddc_gain"]) & 15) << 4)
+                    | (state["nb_wide"] << 12) | (state["nb_sens"] << 13) | (state["deep"] << 15)
                     | (state["nb"] << 9) | (state["auto_gain"] << 10)
                     | (state["test"] << 1) | (state["bypass"] << 2))
         phase = int(round((f / fs) * (1 << 32))) & 0xFFFFFFFF
@@ -297,16 +298,23 @@ def apply_hardware_tune():
         gpio1.write(0, phase)
         gpio0.write(0, next_ctrl)
         committed_phase, committed_ctrl = phase, next_ctrl
-        c_lib.iq_tune_barrier()
+        if tune_serial:
+            c_lib.iq_tune_barrier()
         tune_serial += 1
 
 if c_lib is None:
     raise RuntimeError("V4 native FIFO reader unavailable")
 gpio0.write(0, committed_ctrl)
-apply_hardware_tune()
 reset_iq_fifo()
 if c_lib.start_reader() != 0:
     raise RuntimeError("V4 native FIFO reader failed")
+apply_hardware_tune()
+for _ in range(20):
+    if mailbox.read()["rx_ready"]:
+        break
+    time.sleep(.005)
+else:
+    raise RuntimeError("FPGA did not acknowledge RX enable")
 monitor = Monitor(mailbox, c_lib, boot_lost)
 threading.Thread(target=monitor.run, name="rx-stats", daemon=True).start()
 fft_lock = threading.Lock()
@@ -1006,6 +1014,9 @@ body.full{grid-template-rows:100dvh}
         </div>
         <label><input type="checkbox" id="auto_gain"> 自动 DDC 增益 <span id="gainNow"></span></label>
         <label><input type="checkbox" id="nb"> 脉冲消隐 NB <span id="nbNote"></span></label>
+        <label class="row">增益余量<select id="deep"><option value="0">3 dB</option><option value="1">9 dB</option></select></label>
+        <label class="row">消隐灵敏度<select id="nb_sens"><option value="3">低 · 12×</option><option value="0">标准 · 8×</option><option value="1">高 · 6×</option><option value="2">最高 · 4×</option></select></label>
+        <label class="row">插值宽度<select id="nb_wide"><option value="0">7 点</option><option value="1">15 点</option></select></label>
         <label><input type="checkbox" id="testTone"> 1 MHz 内部自测（替代天线）</label>
         <label><input type="checkbox" id="dcBypass"> 旁路直流消除</label>
         <label class="control" id="mobileVolume">音量<input id="mobileVol" type="range" min="0" max="200" value="100"><output for="mobileVol"></output></label>
@@ -1025,7 +1036,7 @@ body.full{grid-template-rows:100dvh}
       </div>
     </details>
     <details id="healthPanel">
-      <summary><svg data-icon="chip"></svg>FPGA V4.2 · <span id="healthStatus">等待读数</span><svg data-icon="down"></svg></summary>
+      <summary><svg data-icon="chip"></svg>FPGA V4.3 · <span id="healthStatus">等待读数</span><svg data-icon="down"></svg></summary>
       <div class="group" id="healthRows" style="font-variant-numeric:tabular-nums;font-size:12px"></div>
     </details>
     <div class="tabs"><button id="presetTab" aria-pressed="true"><svg data-icon="list"></svg>频率预设</button>
@@ -1222,7 +1233,11 @@ function rangeValue(id,val) {
 $('testTone').onchange=e=>tune({test:+e.target.checked});
 $('dcBypass').onchange=e=>tune({bypass:+e.target.checked});
 for(const id of ['nb','auto_gain']) $(id).onchange=e=>tune({[id]:+e.target.checked});
+for(const id of ['nb_sens','nb_wide','deep']) $(id).onchange=e=>tune({[id]:+e.target.value});
 function syncUI() {
+  for(const id of ['nb_sens','nb_wide','deep']) $(id).value=String(receiver[id]??0);
+  $('deep').disabled=!receiver.auto_gain;
+  $('nb_sens').disabled=$('nb_wide').disabled=!receiver.nb;
   for(const id of ['nb','auto_gain']) $(id).checked=!!receiver[id];
   $('gainLabel').textContent=receiver.auto_gain?'增益上限':'DDC 增益';
   $('nbNote').textContent=receiver.nb&&(receiver.test||receiver.bypass)?'（暂时旁路）':'';
@@ -1252,7 +1267,7 @@ function readState(d) {
     if(lastPPM!==null && lastPPM!==d.ppm){sourceKey='';schedule();nextSync=0}
     lastPPM=d.ppm;
   }
-  receiver={freq:Math.round(d.freq_hz),mode:d.mode,bw:d.bw,gain:d.ddc_gain,squelch:d.squelch,test:d.test,bypass:d.bypass,nb:d.nb,auto_gain:d.auto_gain};
+  receiver={freq:Math.round(d.freq_hz),mode:d.mode,bw:d.bw,gain:d.ddc_gain,squelch:d.squelch,test:d.test,bypass:d.bypass,nb:d.nb,auto_gain:d.auto_gain,nb_sens:d.nb_sens,nb_wide:d.nb_wide,deep:d.deep};
 }
 async function flush() {
   if(writing) return;
@@ -1944,7 +1959,7 @@ function showHealth(h){
   const status=unavailable?'统计不可用':h.reader_idle?'读线程无数据':h.segment?'统计有中断':
     h.runtime_lost||h.reader_lost||h.fifo_resets?'有丢样或复位':'运行期未记录丢样';
   $('healthStatus').textContent=status;
-  $('gainNow').textContent=unavailable||!h.auto_active?'':'（当前 '+h.effective_gain+' 档）';
+  $('gainNow').textContent=unavailable||!h.auto_active?'':'（当前 '+h.gain_db+' dB）';
   const box=$('healthRows');box.replaceChildren();
   if(unavailable){box.textContent=h?.error||'等待有效快照';return}
   const fmt=x=>x==null?'—':Number(x).toFixed(1);
@@ -1952,8 +1967,10 @@ function showHealth(h){
     ['ARM 队列丢样 / 对',h.reader_lost],['FIFO 异常复位',h.fifo_resets],
     ['硬件调谐跳过 / 对',h.totals.muted],['软件调谐丢弃 / 对',h.tune_discard],
     ['ADC 过载 / 点',h.totals.otr],['ADC ≥95% / 点',h.totals.near],
-    ['NB 消隐 / 点',h.totals.blanked],['DDC 实际增益 / 档',h.effective_gain],
-    ['自动换档 / 次',h.totals.gain_changes],['IQ 削波 / 对',h.totals.clip],['FIFO / 队列峰值',h.fifo_high+' / '+h.queue_high],
+    ['NB 消隐 / 点',h.totals.blanked],['DDC 实际增益 / dB',h.gain_db],
+    ['启动等待 / 对',h.wait_pairs],['等待期削波 / 对',h.clip_wait],
+    ['调谐静默削波 / 对',h.clip_mute],['FIFO 接收削波 / 对',h.clip_sent],
+    ['自动换档 / 次',h.totals.gain_changes],['运行期总削波 / 对',h.totals.clip],['FIFO / 队列峰值',h.fifo_high+' / '+h.queue_high],
     ['最长读取间隔',fmt(h.max_gap_us/1000)+' ms'],['统计中断',h.segment]];
   if(h.window_valid)rows.push(['窗口 ADC 最小 / 最大',h.adc_min+' / '+h.adc_max],
     ['ADC 直流 / 交流 RMS',fmt(h.adc_dc)+' / '+fmt(h.adc_ac_rms)],
@@ -2409,8 +2426,9 @@ class WebSDRHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/tune":
             qs = parse_qs(parsed.query)
-            if any(k in qs and qs[k] not in (["0"],["1"]) for k in ("nb","auto_gain")):
-                self.send_error(400, "nb and auto_gain must be 0 or 1")
+            if (any(k in qs and qs[k] not in (["0"],["1"]) for k in ("nb","auto_gain","deep","nb_wide"))
+                    or ("nb_sens" in qs and qs["nb_sens"] not in (["0"],["1"],["2"],["3"]))):
+                self.send_error(400, "Invalid receiver options")
                 return
             rebuild_fir = False
             re_hw = False
@@ -2428,7 +2446,10 @@ class WebSDRHandler(BaseHTTPRequestHandler):
                         return
                     state["ppm"] = ppm
                     re_hw = True
-                for option in ("test","bypass","nb","auto_gain"):
+                if "nb_sens" in qs:
+                    state["nb_sens"] = int(qs["nb_sens"][0])
+                    re_hw = True
+                for option in ("test","bypass","nb","auto_gain","nb_wide","deep"):
                     if option in qs and qs[option][0] in ("0","1"):
                         state[option] = int(qs[option][0])
                         re_hw = True

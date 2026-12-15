@@ -13,6 +13,8 @@ class FakeGPIO:
         self.lost=23000
         self.epoch=1
     def write(self, idx, val):
+        if self.addr==0x41200000 and val&0x800:
+            assert lib.start_reader.called and lib.iq_reset.called
         self.writes.append((idx,val))
         self.cmd=val
     def read(self, idx):
@@ -22,7 +24,7 @@ class FakeGPIO:
             if idx==0:return self.cmd
             idx=self.cmd&31
             return {0:MAGIC|((self.cmd>>8)&1),2:self.lost,12:self.epoch<<16,
-                    14:6400000,15:6250,16:0x400fc00,17:1234,18:256,19:32400,25:7,26:3,27:0x36}.get(idx,0)
+                    14:6400000,15:6250,16:0x400fc00,17:1234,18:256,19:32400,25:7,26:3,27:0x76|(36<<7)}.get(idx,0)
         return 0
 class FakeOverlay:
     def __init__(self, path, download):
@@ -50,10 +52,11 @@ lib.dropped_iq.return_value=0
 lib.reader_stats.side_effect=reader_stats
 with tempfile.TemporaryDirectory() as td:
     env=dict(__file__=td+'/websdr.py',__name__='mock_rx')
-    for f in ['ad9226_v42.bit','ad9226_v42.hwh','iq_reader.c','libiq.so']:(Path(td)/f).touch()
+    for f in ['ad9226_v43.bit','ad9226_v43.hwh','iq_reader.c','libiq.so']:(Path(td)/f).touch()
     code=(root/'websdr.py').read_text().split('threading.Thread(target=dsp_worker,')[0]
     with patch.dict(sys.modules,{'pynq':pynq}),patch.object(ctypes,'CDLL',return_value=lib),patch.object(threading.Thread,'start'):
         exec(compile(code,'websdr.py','exec'),env)
+    assert env['committed_ctrl'] & 0x800 and not lib.iq_tune_barrier.called
     mon=env['monitor']
     assert state_query('/api/state')['iq_lost'] is None
     mon.sample()
@@ -70,7 +73,7 @@ with tempfile.TemporaryDirectory() as td:
     assert env['tune_serial']==2
     state_query('/api/tune?gain=8')
     assert env['committed_ctrl']&8 and env['tune_serial']==3
-    assert lib.iq_tune_barrier.call_count==3
+    assert lib.iq_tune_barrier.call_count==2
     mon.last_good-=1
     assert state_query('/api/state')['iq_lost'] is None
     print('PASS V4 mock boot, native reader hooks, health/state, loss, atomic tune, same-value write, stale indication')
@@ -82,4 +85,6 @@ with tempfile.TemporaryDirectory() as td:
     assert env['tune_serial']==4
     state_query('/api/tune?auto_gain=0')
     assert env['committed_ctrl']&0x600==0x200 and env['tune_serial']==5
-    print('PASS V4.2 controls, snapshot and duplicate requests')
+    state_query('/api/tune?nb_wide=1&nb_sens=2&deep=1')
+    assert env['committed_ctrl']&0xf800==0xd800
+    print('PASS V4.3 controls, snapshot and duplicate requests')

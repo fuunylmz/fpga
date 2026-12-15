@@ -32,7 +32,7 @@ if {[llength $adc_clock]!=1 || [llength $bus_clock]!=1} {error "Clock topology m
 set mon_sync [get_cells -hier -regexp {.*sdr_core_0/inst/monitor/(req_meta|done_meta)_reg}]
 set mon_words [get_cells -hier -regexp {.*sdr_core_0/inst/monitor/held_bank_reg\[[0-9]+\]}]
 puts "Monitor synchronizers=[llength $mon_sync] snapshot FFs=[llength $mon_words]"
-if {[llength $mon_sync]!=2 || [llength $mon_words]<640} {error "Check monitor CDC endpoints"}
+if {[llength $mon_sync]!=2 || [llength $mon_words]<960} {error "Check monitor CDC endpoints"}
 set_max_delay -datapath_only 8.0 -from [concat $bus_clock $adc_clock] -to $mon_sync
 set_max_delay -datapath_only 8.0 -from $mon_words -to $bus_clock
 
@@ -64,7 +64,7 @@ set wns [get_property SLACK [get_timing_paths -max_paths 1]]
 set whs [get_property SLACK [get_timing_paths -delay_type min -max_paths 1]]
 puts "FINAL wns=$wns whs=$whs"
 if {![string is double -strict $wns] || ![string is double -strict $whs] || $wns<0 || $whs<0} {error "timing failed"}
-write_bitstream -force ad9226_v42.bit
+write_bitstream -force ad9226_v43.bit
 report_utilization -file utilization.rpt
-file copy -force $hwh ./ad9226_v42.hwh
+file copy -force $hwh ./ad9226_v43.hwh
 report_cdc -details -file cdc.rpt

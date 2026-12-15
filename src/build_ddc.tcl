@@ -108,6 +108,7 @@ set_property -dict [list \
     CONFIG.C_ALL_OUTPUTS {1} \
     CONFIG.C_ALL_INPUTS_2 {1} \
 ] $gpio0
+set_property CONFIG.C_DOUT_DEFAULT {0x00000000} $gpio0
 
 # GPIO 1: DDC NCO phase_inc (ch1 out) + iq_status (ch2 in)
 set gpio1 [create_bd_cell -type ip -vlnv [lindex [get_ipdefs xilinx.com:ip:axi_gpio:*] 0] axi_gpio_1]

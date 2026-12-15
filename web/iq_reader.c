@@ -250,6 +250,9 @@ static void enqueue(const int16_t *tmp, unsigned n) {
     batches++;
 }
 
+// Do not arm the FPGA until this thread has completed a real MMIO poll.
+static pthread_cond_t first_poll = PTHREAD_COND_INITIALIZER;
+static int poll_state;
 static void *drain(void *unused) {
     (void)unused;
     int16_t tmp[8192*2];
@@ -263,6 +266,10 @@ static void *drain(void *unused) {
         if (prev && now-prev>max_gap_us)
             max_gap_us=now-prev>UINT32_MAX?UINT32_MAX:(unsigned)(now-prev);
         prev=now;
+        if (!poll_state) {
+            poll_state = n<0 ? -1 : 1;
+            pthread_cond_signal(&first_poll);
+        }
         if (n>=0) enqueue(tmp,(unsigned)n);
         pthread_mutex_unlock(&qlock);
         usleep(5000);
@@ -271,8 +278,19 @@ static void *drain(void *unused) {
 }
 int start_reader(void) {
     pthread_t th;
+    if (!fifo_ptr) return -1;
+    pthread_mutex_lock(&qlock);
     int rc=pthread_create(&th,NULL,drain,NULL);
-    if(!rc)pthread_detach(th);
+    if(!rc) {
+        pthread_detach(th);
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME,&deadline);
+        deadline.tv_sec+=2;
+        while(!poll_state && !rc)
+            rc=pthread_cond_timedwait(&first_poll,&qlock,&deadline);
+        if (poll_state<0) rc=-1;
+    }
+    pthread_mutex_unlock(&qlock);
     return rc;
 }
 int pop_iq(int16_t *dst,int lim) {

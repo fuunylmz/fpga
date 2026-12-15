@@ -23,5 +23,7 @@ int main(void) {
     block[0]=42; enqueue(block,1536);
     int16_t out[3072];
     assert(pop_iq(out,1536)==1536 && out[0]==42);
+    regs[REG_RDFO]=0;
+    assert(start_reader()==0 && poll_state==1);
     puts("PASS reader overflow, bad FIFO reset, tune barrier, post-tune delivery");
 }

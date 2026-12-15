@@ -49,7 +49,7 @@ if {[catch {
         source -encoding utf-8 [file join $job build_ddc.tcl]
     }
     cd [file join $job out]
-    foreach f {ad9226_v42.bit ad9226_v42.hwh timing.rpt adc_timing.rpt utilization.rpt route.rpt cdc.rpt} {
+    foreach f {ad9226_v43.bit ad9226_v43.hwh timing.rpt adc_timing.rpt utilization.rpt route.rpt cdc.rpt} {
         if {![file isfile $f] || [file size $f] < 1} {error "Missing or empty: $f"}
     }
     report_methodology -file methodology.rpt

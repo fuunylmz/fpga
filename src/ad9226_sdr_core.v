@@ -13,6 +13,7 @@ module ad9226_sdr_core (
 
     // axi_gpio_0: ch1 out = ctrl_in, ch2 in = live_sample
     // ctrl_in[0]     : rising edge triggers wideband snapshot burst
+    // [11] RX ready, [12] wide NB, [14:13] sensitivity, [15] extra headroom
     // ctrl_in[10:9]  : automatic DDC gain, impulse blanker
     // ctrl_in[8]     : atomic mode. Write phase, then toggle [3] with gain/source.
     // ctrl_in[7:4]   : ddc_gain (0..12, default 6 if 0)
@@ -241,29 +242,41 @@ module ad9226_sdr_core (
     wire signed [15:0] fi,fq;
     wire iv,qv,vi,vq,clip_i,clip_q;
     wire [3:0] ceiling=ctrl[7:4]==0?4'd6:ctrl[7:4]>12?4'd12:ctrl[7:4];
-    wire [3:0] gain;
-    wire signed [15:0] clean;
+    wire [6:0] gain_steps;
+    wire [3:0] coarse;
+    wire [3:0] gain=ctrl[10] ? coarse : ceiling;
+    wire signed [15:0] clean,manual_i,manual_q,auto_i,auto_q;
+    wire signed [43:0] raw_i,raw_q;
     wire [31:0] blanked, gain_changes;
     wire nb_on=ctrl[9] && !ctrl[1] && !ctrl[2];
-    rx_blanker nb(adc_clk,rstn,nb_on,sample,clean,blanked);
+    wire rx_ready=ctrl[11];
+    rx_blanker nb(adc_clk,rstn,nb_on,ctrl[12],ctrl[14:13],sample,clean,blanked);
     rx_mixer mixer(adc_clk,phase,clean,mi,mq);
     zoom_cic ic(adc_clk,rstn,1'b0,&prime,&divider,4'd9,mi,ci,iv);
     zoom_cic qc(adc_clk,rstn,1'b0,&prime,&divider,4'd9,mq,cq,qv);
     wire [31:0] pre_i,pre_q;
-    zoom_fir ifir(adc_clk,rstn,1'b0,iv,ci,gain,fi,vi,clip_i,pre_i);
-    zoom_fir qfir(adc_clk,rstn,1'b0,qv,cq,gain,fq,vq,clip_q,pre_q);
+    wire manual_ci,manual_cq,auto_ci,auto_cq,auto_done;
+    zoom_fir ifir(adc_clk,rstn,1'b0,iv,ci,ceiling,manual_i,vi,manual_ci,pre_i,raw_i);
+    zoom_fir qfir(adc_clk,rstn,1'b0,qv,cq,ceiling,manual_q,vq,manual_cq,pre_q,raw_q);
+    assign fi=auto_done ? auto_i : manual_i;
+    assign fq=auto_done ? auto_q : manual_q;
+    assign clip_i=auto_done ? auto_ci : manual_ci;
+    assign clip_q=auto_done ? auto_cq : manual_cq;
     reg [5:0] index_iq;
     reg [15:0] packets;
     reg [31:0] lost;
     reg [13:0] legacy_lost;
     reg [5:0] settling;
     reg [31:0] prior_phase;
-    reg [7:0] prior_mode;
-    wire [7:0] mode_bits={ctrl[10:9],ctrl[7:4],ctrl[2:1]};
+    reg [12:0] prior_mode;
+    wire [12:0] mode_bits={ctrl[15:9],ctrl[7:4],ctrl[2:1]};
     wire retune=ctrl[8] && (prior_phase!=increment || prior_mode!=mode_bits);
-    wire pair_valid=vi && vq;
-    wire skip=pair_valid && (retune || settling!=0);
-    wire emit_pair=pair_valid && !skip;
+    wire fir_valid=vi && vq;
+    // Drain even an in-flight auto result after an intervening mode change.
+    // Retuning treats it as part of the settling interval.
+    wire pair_valid=auto_done || (fir_valid && !ctrl[10]);
+    wire skip=pair_valid && rx_ready && (retune || settling!=0);
+    wire emit_pair=pair_valid && rx_ready && !skip;
     always @(posedge adc_clk) begin
         prior_phase<=increment; prior_mode<=mode_bits;
         if(!rstn) settling<=0;
@@ -272,18 +285,20 @@ module ad9226_sdr_core (
     end
     // CIC + FIR history has drained by the final 12 muted pairs. Allow
     // attack then so a strong new station can settle before audio resumes.
-    wire level_valid=pair_valid && settling<=12;
-    rx_level level(adc_clk,rstn,ctrl[10],retune,level_valid,clip_i || clip_q,
-                   ceiling,fi,fq,gain,gain_changes);
+    rx_level level(adc_clk,rstn,ctrl[10],retune,fir_valid,settling<=12,ctrl[15],
+                   ceiling,raw_i,raw_q,auto_i,auto_q,auto_ci,auto_cq,auto_done,
+                   gain_steps,coarse,gain_changes);
+    reg pending_clip;
     wire iq_slot=!m_iq_axis_tvalid || m_iq_axis_tready;
     always @(posedge adc_clk) begin
         if(!rstn) begin
-            index_iq<=0;packets<=0;lost<=0;legacy_lost<=0;iq_adc<=0;
+            pending_clip<=0;index_iq<=0;packets<=0;lost<=0;legacy_lost<=0;iq_adc<=0;
             m_iq_axis_tvalid<=0;m_iq_axis_tlast<=0;m_iq_axis_tdata<=0;
         end else begin
             if(m_iq_axis_tvalid && m_iq_axis_tready && m_iq_axis_tlast)
                 packets<=packets+1'b1;
             if(iq_slot) begin
+                pending_clip<=emit_pair && (clip_i || clip_q);
                 m_iq_axis_tvalid<=emit_pair;
                 m_iq_axis_tlast<=emit_pair && (&index_iq);
                 if(emit_pair) begin
@@ -303,7 +318,8 @@ module ad9226_sdr_core (
         .accepted(m_iq_axis_tvalid && m_iq_axis_tready),.skipped(skip),.retune(retune),
         .settling(settling),.active_phase(increment),.active_control(ctrl[7:0]),
         .blanked(blanked),.gain_changes(gain_changes),
-        .level_state({ctrl[10],nb_on,gain}),.wb_otr(wb_otr),.lost(lost),.pre_i(pre_i),.pre_q(pre_q));
+        .pending_clip(pending_clip),.rx_ready(rx_ready),
+        .level_state({ctrl[15:12],gain_steps,rx_ready,ctrl[10],nb_on,gain}),.wb_otr(wb_otr),.lost(lost),.pre_i(pre_i),.pre_q(pre_q));
     zoom_ddc spectrum(
         .clk(adc_clk), .rstn(rstn), .sample(sample),
         .phase_in(zoom_phase_in), .config_in(zoom_config_in),

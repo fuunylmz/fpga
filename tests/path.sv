@@ -4,7 +4,7 @@ module ODDR #(parameter DDR_CLK_EDGE="OPPOSITE_EDGE")(output Q,input C,CE,D1,D2,
 endmodule
 module path_tb;
  reg clk=0,rst=0,wr=1,ir=1;
- reg [31:0] ctrl=32'h00400041;
+ reg [31:0] ctrl=32'h00400841;
  reg [11:0] adc=2123;
  wire [31:0] wb,iq,status,live;
  wire wv,wl,iv,il;
@@ -43,7 +43,7 @@ module path_tb;
       if(n==401000) begin
         $display("DC input 75 codes, residual Q4 %d, IQ lost %d, WB gap %b",dut.sample,status[15:2],live[17]);
         if(dut.sample>4 || dut.sample< -4 || ^dut.sample===1'bx || live[17]!==1 || w!=64 || status[15:2]==0) $fatal(1,"DC/AXIS");
-        ctrl=32'h00400042;
+        ctrl=32'h00400842;
       end
     end
     $display("1 MHz tone I=%d Q=%d IQ count=%d",$signed(iq[15:0]),$signed(iq[31:16]),j);
