@@ -5,11 +5,14 @@ import time
 import threading
 
 MASK = 0xffffffff
-MAGIC = 0x53440400
+MAGIC = 0x53440402
 COUNTERS = ("ticks", "lost", "produced", "sent", "otr", "near", "clip",
             "stall_cycles", "tunes", "muted")
 READER = ("reader_lost", "fifo_resets", "fifo_high", "queue_high", "max_gap_us",
           "batches", "tune_discard", "queued", "flushing")
+
+
+ALL_COUNTERS = COUNTERS + ("blanked", "gain_changes")
 
 
 def signed(x, bits):
@@ -17,9 +20,11 @@ def signed(x, bits):
 
 
 def unpack(w):
-    if len(w) != 24:
+    if len(w) != 27:
         raise ValueError("short monitor snapshot")
     s = dict(zip(COUNTERS, w))
+    s.update(blanked=w[24], gain_changes=w[25], effective_gain=w[26] & 15,
+             nb_active=bool(w[26] & 16), auto_active=bool(w[26] & 32))
     n, m = w[13:15]
     s.update(tune_at=w[10], epoch=w[11] >> 16, control=(w[11] >> 8) & 255,
              frame_otr=bool(w[11] & 128), settling=w[11] & 63,
@@ -60,7 +65,7 @@ class Mailbox:
         self.gpio.write(0, req)
         self.wait()
         words = []
-        for index in range(1, 25):
+        for index in range(1, 28):
             self.gpio.write(0, req | index)
             words.append(int(self.gpio.read(8)))
         return unpack(words)
@@ -73,7 +78,7 @@ class Accounting:
         self.started = False
         self.generation = 0
         self.breaks = 0
-        self.total = dict.fromkeys(COUNTERS, 0)
+        self.total = dict.fromkeys(ALL_COUNTERS, 0)
 
     def update(self, s, r, now):
         prev = self.last
@@ -85,9 +90,9 @@ class Accounting:
             self.started = False
             self.breaks += 1
             self.generation += 1
-        delta = dict.fromkeys(COUNTERS, 0)
+        delta = dict.fromkeys(ALL_COUNTERS, 0)
         if self.started:
-            for k in COUNTERS:
+            for k in ALL_COUNTERS:
                 delta[k] = (s[k] - prev[k]) & MASK
                 self.total[k] += delta[k]
             if (delta["lost"] or delta["tunes"] or delta["muted"] or

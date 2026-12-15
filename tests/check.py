@@ -21,6 +21,6 @@ def run(args):
         assert peak==bin_%16384 and abs(level/expected-1)<.035 and not tag&0x30000,(peak,level,expected)
 with tempfile.TemporaryDirectory() as tmp:
     exe=tmp+'/a.out'
-    sp.run(['iverilog','-g2012','-s','tb','-o',exe,src/'rx_monitor.v',src/'rx_dds.v',src/'ad9226_sdr_core.v',src/'zoom_ddc.v',root/'tests/tb.sv'],check=True)
+    sp.run(['iverilog','-g2012','-s','tb','-o',exe,src/'rx_condition.v',src/'rx_monitor.v',src/'rx_dds.v',src/'ad9226_sdr_core.v',src/'zoom_ddc.v',root/'tests/tb.sv'],check=True)
     tests=[(3,128,8,8,0),(3,-3900,8,8,0),(4,15000,8,8,0),(3,128,160,9,0),(3,128,8,8,1),(5,-210,8,8,0)]
     with concurrent.futures.ThreadPoolExecutor(4) as pool:list(pool.map(run,tests))

@@ -10,6 +10,7 @@ module rx_monitor(
     input wire clipped, stalled, dropped, accepted, skipped, retune,
     input wire [5:0] settling, input wire [31:0] active_phase,
     input wire [7:0] active_control, input wire wb_otr,
+    input wire [31:0] blanked, gain_changes, input wire [5:0] level_state,
     input wire [31:0] lost, input wire [31:0] pre_i, pre_q
 );
     (* ASYNC_REG="TRUE" *) reg req_meta=0, req_sync=0, done_meta=0, done_sync=0;
@@ -24,7 +25,7 @@ module rx_monitor(
     wire take = rstn && !in_reset && req_sync!=done;
     // Never reset the toggles on an ADC clock relock. The next snapshot
     // carries a new epoch even if the software poll missed the entire reset.
-    localparam WORDS=24;
+    localparam WORDS=27;
     (* KEEP="TRUE" *) reg [WORDS*32-1:0] held_bank;
     reg [WORDS*32-1:0] bank;
     always @(posedge bus_clk) begin
@@ -35,7 +36,7 @@ module rx_monitor(
         end
     end
     always @* begin
-        if(command[4:0]==0) result={24'h534404,7'b0,ack};
+        if(command[4:0]==0) result={24'h534404,7'd1,ack};
         else if(command[4:0]<=WORDS) result=bank[(command[4:0]-1)*32+:32];
         else result=0;
     end
@@ -92,6 +93,9 @@ module rx_monitor(
             // is the first sample of the new window, never lost or doubled.
             if(take) begin
                 done<=req_sync;
+                held_bank[24*32+:32]<=blanked;
+                held_bank[25*32+:32]<=gain_changes;
+                held_bank[26*32+:32]<={26'b0,level_state};
                 held_bank[ 0*32+:32]<=ticks;
                 held_bank[ 1*32+:32]<=lost;
                 held_bank[ 2*32+:32]<=produced;

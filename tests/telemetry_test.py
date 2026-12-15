@@ -7,7 +7,7 @@ class GPIO:
     def __init__(self):
         self.cmd = self.ack = 0
         self.hold = False
-        self.words = [0]*24
+        self.words = [0]*27
     def write(self, addr, val):
         assert addr == 0
         self.cmd = val
@@ -26,10 +26,16 @@ class Lib:
 gpio = GPIO()
 gpio.words[1] = 22000
 gpio.words[13:24] = [4,1,0xfffdfffd,5,512,36,0,25,0,0xfffffff4,0xffffffff]
+gpio.words[24:] = [0xfffffffe,9,0x3c]
 box = Mailbox(gpio)
 s = box.read()
 assert s["adc_dc"] == -3 and s["adc_rms"] == 3 and s["adc_ac_rms"] == 0
 assert s["adc_min"] == s["adc_max"] == -3 and s["pre_peak"] == 2 and s["iq_rms"] == 5
+assert s["nb_active"] and s["auto_active"] and s["effective_gain"]==12
+extra=Accounting()
+extra.update(s,dict(dict.fromkeys(READER,0),batches=1),0)
+r2=extra.update(dict(s,blanked=2,gain_changes=10),dict(dict.fromkeys(READER,0),batches=2),.1)
+assert r2["delta"]["blanked"]==4 and r2["delta"]["gain_changes"]==1 and r2["generation"]==0
 a = Accounting()
 r = dict.fromkeys(READER,0)
 assert not a.update(s,r,0)["ready"]

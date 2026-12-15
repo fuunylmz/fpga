@@ -1,4 +1,4 @@
-# EBAZ4205 WebSDR V4.1
+# EBAZ4205 WebSDR V4.2
 
 基于 Zynq-7010 和 AD9226 的中短波直采接收机。FPGA 完成采样、数字下变频和抽取，板上 ARM 提供浏览器频谱、瀑布图、音频与 FT8 接收解码。仅接收。
 
@@ -32,7 +32,7 @@ build.cmd "F:\AMD\2026.2\Vivado\bin\vivado.bat"
 
 请先核对 [引脚与时序约束](src/ebaz4205.xdc)，尤其是扩展板版本和时钟。需已有支持本板的 Linux / PYNQ 环境、Python 3、NumPy、GCC 和板载网络。仓库不含系统镜像、Vivado 许可或预编译位流。
 
-1. 将 [web](web) 目录完整复制到板卡独立目录，把**同一次构建**的 `ad9226_v41.bit` 和 `ad9226_v41.hwh` 放到 `websdr.py` 旁。
+1. 将 [web](web) 目录完整复制到板卡独立目录，把**同一次构建**的 `ad9226_v42.bit` 和 `ad9226_v42.hwh` 放到 `websdr.py` 旁。
 2. 在板卡该目录编译本机库和解码器。
 
 ```sh
@@ -47,7 +47,7 @@ gcc -O3 -ffast-math -fPIC -shared iq_reader.c -pthread -lm -o libiq.so
 
 在仓库根目录，安装 Icarus Verilog、Python 3.9+ 和 NumPy 后执行 `bash tests/run.sh`。另装 Node.js 后可执行 `python3 tests/backend.py`，离线检查模拟 DMA、采样率校准和网页脚本语法。
 
-V4.1 在 V4.0 基础上复用 FIR 乘法器，保持原来的 8 拍延迟。见 [V4.1 实现与验收](docs/V41.md) 和 [V4.0 诊断接口](docs/V4.md)。V4.1 已完成仿真和 Vivado 2026.2 布线，使用 41/80 DSP，板测待完成。请勿混用不同构建的位流、HWH 和软件。
+V4.2 新增可独立开关的脉冲消隐和自动 DDC 增益。见 [V4.2 操作与验收](docs/V42.md)、[V4.1 FIR](docs/V41.md) 和 [V4.0 诊断接口](docs/V4.md)。请勿混用不同构建的位流、HWH 和软件。
 
 ## 参考与许可
 

@@ -29,9 +29,9 @@ from telemetry import Mailbox, Monitor
 from pynq import Clocks, MMIO, Overlay, allocate
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-BIT_PATH = os.path.join(HERE, "ad9226_v41.bit")
+BIT_PATH = os.path.join(HERE, "ad9226_v42.bit")
 if not all(os.path.isfile(BIT_PATH[:-4]+ext) for ext in (".bit",".hwh")):
-    raise RuntimeError("V4.1 requires its matching ad9226_v41.bit and .hwh")
+    raise RuntimeError("V4.2 requires its matching ad9226_v42.bit and .hwh")
 IQ_C_PATH = os.path.join(HERE, "iq_reader.c")
 IQ_SO_PATH = os.path.join(HERE, "libiq.so")
 
@@ -233,6 +233,7 @@ state = {
     "freq_hz": 7200000.0,
     "mode": "AM",
     "bw": 4500.0,
+    "nb": 0, "auto_gain": 0,
     "ddc_gain": 6,        # 1..12 (6 = 64x / +36 dB CIC bit-shift gain)
     "squelch": -120.0,    # dBFS
     "s_db": -100.0,
@@ -287,6 +288,7 @@ def apply_hardware_tune():
             fs = clock_hz()
             f = max(10000.0, min(state["freq_hz"], fs * 0.499))
             base = ((WB_WORDS << 16) | 0x100 | ((int(state["ddc_gain"]) & 15) << 4)
+                    | (state["nb"] << 9) | (state["auto_gain"] << 10)
                     | (state["test"] << 1) | (state["bypass"] << 2))
         phase = int(round((f / fs) * (1 << 32))) & 0xFFFFFFFF
         if (committed_ctrl & ~8, committed_phase) == (base, phase):
@@ -993,7 +995,7 @@ body.full{grid-template-rows:100dvh}
           <button id="up" title="提高频率"><svg data-icon="plus"></svg></button>
         </div>
         <label class="control">带宽<input id="bw" type="range" min="200" max="6800" step="100" value="4500"><output for="bw"></output></label>
-        <label class="control">DDC 增益<input id="gain" type="range" min="1" max="12" value="6"><output for="gain"></output></label>
+        <label class="control"><span id="gainLabel">DDC 增益</span><input id="gain" type="range" min="1" max="12" value="6"><output for="gain"></output></label>
         <label class="control">频谱增益<input id="ddcGain" type="range" min="0" max="10" value="6"><output for="ddcGain"></output></label>
         <label class="control">静噪<input id="squelch" type="range" min="-120" max="0" value="-120"><output for="squelch"></output></label>
         <div style="display:flex;align-items:center;gap:5px;margin:5px 0;font-size:12px">
@@ -1002,6 +1004,8 @@ body.full{grid-template-rows:100dvh}
           <button id="ppmApply" style="padding:4px">应用</button>
           <button id="ppmZero" style="padding:4px">归零</button>
         </div>
+        <label><input type="checkbox" id="auto_gain"> 自动 DDC 增益 <span id="gainNow"></span></label>
+        <label><input type="checkbox" id="nb"> 脉冲消隐 NB <span id="nbNote"></span></label>
         <label><input type="checkbox" id="testTone"> 1 MHz 内部自测（替代天线）</label>
         <label><input type="checkbox" id="dcBypass"> 旁路直流消除</label>
         <label class="control" id="mobileVolume">音量<input id="mobileVol" type="range" min="0" max="200" value="100"><output for="mobileVol"></output></label>
@@ -1021,7 +1025,7 @@ body.full{grid-template-rows:100dvh}
       </div>
     </details>
     <details id="healthPanel">
-      <summary><svg data-icon="chip"></svg>FPGA V4.1 · <span id="healthStatus">等待读数</span><svg data-icon="down"></svg></summary>
+      <summary><svg data-icon="chip"></svg>FPGA V4.2 · <span id="healthStatus">等待读数</span><svg data-icon="down"></svg></summary>
       <div class="group" id="healthRows" style="font-variant-numeric:tabular-nums;font-size:12px"></div>
     </details>
     <div class="tabs"><button id="presetTab" aria-pressed="true"><svg data-icon="list"></svg>频率预设</button>
@@ -1217,7 +1221,11 @@ function rangeValue(id,val) {
 }
 $('testTone').onchange=e=>tune({test:+e.target.checked});
 $('dcBypass').onchange=e=>tune({bypass:+e.target.checked});
+for(const id of ['nb','auto_gain']) $(id).onchange=e=>tune({[id]:+e.target.checked});
 function syncUI() {
+  for(const id of ['nb','auto_gain']) $(id).checked=!!receiver[id];
+  $('gainLabel').textContent=receiver.auto_gain?'增益上限':'DDC 增益';
+  $('nbNote').textContent=receiver.nb&&(receiver.test||receiver.bypass)?'（暂时旁路）':'';
   $('testTone').checked=!!receiver.test;
   $('dcBypass').checked=!!receiver.bypass;
   refreshDigits();
@@ -1244,7 +1252,7 @@ function readState(d) {
     if(lastPPM!==null && lastPPM!==d.ppm){sourceKey='';schedule();nextSync=0}
     lastPPM=d.ppm;
   }
-  receiver={freq:Math.round(d.freq_hz),mode:d.mode,bw:d.bw,gain:d.ddc_gain,squelch:d.squelch,test:d.test,bypass:d.bypass};
+  receiver={freq:Math.round(d.freq_hz),mode:d.mode,bw:d.bw,gain:d.ddc_gain,squelch:d.squelch,test:d.test,bypass:d.bypass,nb:d.nb,auto_gain:d.auto_gain};
 }
 async function flush() {
   if(writing) return;
@@ -1936,6 +1944,7 @@ function showHealth(h){
   const status=unavailable?'统计不可用':h.reader_idle?'读线程无数据':h.segment?'统计有中断':
     h.runtime_lost||h.reader_lost||h.fifo_resets?'有丢样或复位':'运行期未记录丢样';
   $('healthStatus').textContent=status;
+  $('gainNow').textContent=unavailable||!h.auto_active?'':'（当前 '+h.effective_gain+' 档）';
   const box=$('healthRows');box.replaceChildren();
   if(unavailable){box.textContent=h?.error||'等待有效快照';return}
   const fmt=x=>x==null?'—':Number(x).toFixed(1);
@@ -1943,7 +1952,8 @@ function showHealth(h){
     ['ARM 队列丢样 / 对',h.reader_lost],['FIFO 异常复位',h.fifo_resets],
     ['硬件调谐跳过 / 对',h.totals.muted],['软件调谐丢弃 / 对',h.tune_discard],
     ['ADC 过载 / 点',h.totals.otr],['ADC ≥95% / 点',h.totals.near],
-    ['IQ 削波 / 对',h.totals.clip],['FIFO / 队列峰值',h.fifo_high+' / '+h.queue_high],
+    ['NB 消隐 / 点',h.totals.blanked],['DDC 实际增益 / 档',h.effective_gain],
+    ['自动换档 / 次',h.totals.gain_changes],['IQ 削波 / 对',h.totals.clip],['FIFO / 队列峰值',h.fifo_high+' / '+h.queue_high],
     ['最长读取间隔',fmt(h.max_gap_us/1000)+' ms'],['统计中断',h.segment]];
   if(h.window_valid)rows.push(['窗口 ADC 最小 / 最大',h.adc_min+' / '+h.adc_max],
     ['ADC 直流 / 交流 RMS',fmt(h.adc_dc)+' / '+fmt(h.adc_ac_rms)],
@@ -2399,6 +2409,9 @@ class WebSDRHandler(BaseHTTPRequestHandler):
 
         elif path == "/api/tune":
             qs = parse_qs(parsed.query)
+            if any(k in qs and qs[k] not in (["0"],["1"]) for k in ("nb","auto_gain")):
+                self.send_error(400, "nb and auto_gain must be 0 or 1")
+                return
             rebuild_fir = False
             re_hw = False
             try:
@@ -2415,7 +2428,7 @@ class WebSDRHandler(BaseHTTPRequestHandler):
                         return
                     state["ppm"] = ppm
                     re_hw = True
-                for option in ("test","bypass"):
+                for option in ("test","bypass","nb","auto_gain"):
                     if option in qs and qs[option][0] in ("0","1"):
                         state[option] = int(qs[option][0])
                         re_hw = True

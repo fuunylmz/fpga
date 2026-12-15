@@ -6,7 +6,7 @@ if {[catch {
     if {!$resume && ([file exists proj] || [file exists out])} {error "Expected a fresh build directory"}
     if {![string match "2026.2*" [version -short]]} {error "Use Vivado 2026.2 for this project"}
     if {![llength [get_parts -quiet xc7z010clg400-1]]} {error "Install Zynq-7000 device support"}
-    set inputs {ad9226_sdr_core.v rx_monitor.v zoom_ddc.v rx_dds.v ebaz4205.xdc}
+    set inputs {ad9226_sdr_core.v rx_condition.v rx_monitor.v zoom_ddc.v rx_dds.v ebaz4205.xdc}
     if {$resume} {
         if {[file exists out] || ![file isfile proj/ebaz_sdr_ddc.xpr]} {error "Expected a failed pre-route job"}
         foreach filename $inputs {
@@ -45,10 +45,11 @@ if {[catch {
         foreach filename [concat $inputs {build_ddc.tcl implement.tcl}] {
             file copy [file join $base src $filename] [file join $job $filename]
         }
+        set jobs 1
         source -encoding utf-8 [file join $job build_ddc.tcl]
     }
     cd [file join $job out]
-    foreach f {ad9226_v41.bit ad9226_v41.hwh timing.rpt adc_timing.rpt utilization.rpt route.rpt cdc.rpt} {
+    foreach f {ad9226_v42.bit ad9226_v42.hwh timing.rpt adc_timing.rpt utilization.rpt route.rpt cdc.rpt} {
         if {![file isfile $f] || [file size $f] < 1} {error "Missing or empty: $f"}
     }
     report_methodology -file methodology.rpt

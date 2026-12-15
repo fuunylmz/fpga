@@ -1,6 +1,7 @@
 create_project -force ebaz_sdr_ddc ./proj -part xc7z010clg400-1
 add_files -norecurse ./rx_dds.v
 add_files -norecurse ./zoom_ddc.v
+add_files -norecurse ./rx_condition.v
 add_files -norecurse ./rx_monitor.v
 add_files -norecurse ./ad9226_sdr_core.v
 add_files -fileset constrs_1 -norecurse ./ebaz4205.xdc

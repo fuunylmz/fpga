@@ -16,7 +16,7 @@ module bench;
     .m_iq_axis_tvalid(valid),.m_iq_axis_tdata(iq),.m_iq_axis_tlast(last),
     .m_axis_tdata(wb),.m_axis_tlast(wl),.m_axis_tvalid(wv));
   always #5 clk=~clk;
-  integer n,lo,gain,df,amp,stall,count=0,wide=0;
+  integer opts,n,lo,gain,df,amp,stall,count=0,wide=0;
   initial begin
     if(!$value$plusargs("lo=%d",lo))lo=1557000;
     if(!$value$plusargs("df=%d",df))df=1953;
@@ -24,7 +24,8 @@ module bench;
     if(!$value$plusargs("amp=%d",amp))amp=8;
     if(!$value$plusargs("stall=%d",stall))stall=0;
     inc=$rtoi(lo*4294967296.0/64000000.0+0.5);
-    ctrl=(gain<<4) | (64<<16);
+    if(!$value$plusargs("opts=%d",opts))opts=0;
+    ctrl=(gain<<4) | (64<<16) | opts;
     if (!$value$plusargs("file=%s",input_file)) $finish;
     $readmemh(input_file,samples);
     repeat(15) @(negedge clk);
@@ -40,6 +41,7 @@ module bench;
       end
       if(wv&&ready)wide=wide+1;
     end
+    $display("Stats %d %d %d %d",dut.blanked,dut.gain_changes,dut.gain,dut.monitor.clipped_count);
     $display("Accepted %d %d",count,wide);$finish;
   end
 endmodule

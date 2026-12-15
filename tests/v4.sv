@@ -15,17 +15,17 @@ module v4_tb;
     .zoom_phase_in(32'd0),.zoom_config_in(32'd0),.m_zoom_axis_tready(1'b1),
     .m_axis_tready(1'b1),.m_iq_axis_tready(ready),.m_iq_axis_tvalid(valid),
     .m_iq_axis_tlast(last),.m_iq_axis_tdata(iq),.iq_status(status),.live_sample(live));
- reg [31:0] w[1:24];
+ reg [31:0] w[1:27];
  integer j,waits;
  task automatic snapshot;
     begin
        @(negedge bus); cmd[4:0]=0; cmd[8]=~cmd[8]; waits=0;
        repeat(2) @(negedge bus);
-       while(reply!=={24'h534404,7'd0,cmd[8]}) begin
+       while(reply!=={24'h534404,7'd1,cmd[8]}) begin
           @(negedge bus); waits=waits+1;
           if(waits>25) $fatal(1,"ACK timeout");
        end
-       for(j=1;j<=24;j=j+1) begin
+       for(j=1;j<=27;j=j+1) begin
           cmd[4:0]=j;
           repeat(2) @(negedge bus);
           w[j]=reply;
@@ -42,7 +42,7 @@ module v4_tb;
        end
     end
  endtask
- integer sent=0;
+ integer sent=0, prior_tunes;
  reg held=0;
  reg [32:0] old;
  always @(posedge clk) if(rstn) begin
@@ -93,10 +93,19 @@ module v4_tb;
     emit(4,0); snapshot();
     if(w[2]!=1) $fatal(1,"modulo rollover");
     ready=1; repeat(3) @(negedge clk); rstn=0;
-    repeat(8) @(negedge clk); rstn=1;
+    repeat(8) @(negedge clk); sent=0; rstn=1;
     repeat(10) @(negedge clk); snapshot();
     if(w[2]!=0 || w[12][31:16]!=2) $fatal(1,"new epoch");
     $display("PASS 32-bit rollover, renewed ADC epoch and mailbox handshake");
+    prior_tunes=w[9]; control[10:9]=3; control[3]=~control[3];
+    repeat(12) @(negedge clk);
+    emit(20,1); snapshot();
+    if(w[27]!==54 || w[26]!=0 || w[12][5:0]!=12) $fatal(1,"auto controls");
+    emit(12,1); snapshot();
+    if(w[27]!==49 || w[26]!=3 || w[10]!=32 || w[9]!=prior_tunes+1) $fatal(1,"settling attack %d %d %d %d %d",w[27],w[26],w[10],w[9],prior_tunes);
+    emit(64,1); snapshot();
+    if(w[4]!=64 || w[2]!=0 || w[10]!=32 || w[9]!=prior_tunes+1) $fatal(1,"auto framing");
+    $display("PASS V4.2 control commit, early attack, monitor, no extra mute");
     $finish;
  end
  initial begin #2000000; $fatal(1,"timeout");end

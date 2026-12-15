@@ -12,3 +12,4 @@ python3 tests/check.py
 python3 tests/weak.py
 python3 tests/filter.py
 bash tests/v4.sh
+bash tests/v42.sh
