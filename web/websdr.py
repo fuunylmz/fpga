@@ -26,12 +26,13 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 from telemetry import Mailbox, Monitor
+from listening import ChannelMeter, Listening, empty_meter
 from pynq import Clocks, MMIO, Overlay, allocate
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 BIT_PATH = os.path.join(HERE, "ad9226_v43.bit")
 if not all(os.path.isfile(BIT_PATH[:-4]+ext) for ext in (".bit",".hwh")):
-    raise RuntimeError("V4.3 requires its matching ad9226_v43.bit and .hwh")
+    raise RuntimeError("V4.4 requires its matching ad9226_v43.bit and .hwh")
 IQ_C_PATH = os.path.join(HERE, "iq_reader.c")
 IQ_SO_PATH = os.path.join(HERE, "libiq.so")
 
@@ -233,8 +234,9 @@ state = {
     "freq_hz": 7200000.0,
     "mode": "AM",
     "bw": 4500.0,
-    "nb": 0, "auto_gain": 0, "nb_wide": 0, "nb_sens": 0, "deep": 0,
-    "ddc_gain": 6,        # 1..12 (6 = 64x / +36 dB CIC bit-shift gain)
+    "nr": 0, "anf": 0, "notch_hz": None, "meter": empty_meter(),
+    "nb": 0, "auto_gain": 1, "nb_wide": 0, "nb_sens": 0, "deep": 0,
+    "ddc_gain": 12,       # Auto ceiling; manual mode uses fixed steps
     "squelch": -120.0,    # dBFS
     "s_db": -100.0,
     "clip": 0,
@@ -385,6 +387,8 @@ def dsp_worker():
     alpha_dc = 1.0 - math.exp(-2.0 * math.pi * 40.0 * AUD_DECIM / FS_IQ)
     decay = (1.0 - alpha_dc) ** np.arange(1, 8192 // AUD_DECIM + 1, dtype=np.float64)
     drive = alpha_dc / decay
+    meter = ChannelMeter(FS_IQ)
+    listening = Listening(FS_AUD)
     previous_gain = None
     fm_prev = np.complex64(1.0 + 0j)
     last_zoom_ts = 0.0
@@ -398,10 +402,14 @@ def dsp_worker():
             continue
 
         with state_lock:
-            gain = (state["ddc_gain"],state["freq_hz"],state["test"],state["bypass"],tune_serial)
+            mode_at_read, bw_at_read = state["mode"], state["bw"]
+            gain = (state["ddc_gain"], state["freq_hz"], state["test"], state["bypass"],
+                    tune_serial, mode_at_read, bw_at_read)
         if gain != previous_gain:
             # Flush stale history after a retune or source change.
             previous_gain = gain
+            meter.reset()
+            listening.clear()
             overlap.fill(0)
             iq_ring.fill(0)
             dc_est = None
@@ -441,13 +449,15 @@ def dsp_worker():
         overlap = x[-(FIR_TAPS - 1):].copy()
 
         if y is not None and len(y) > 0:
-            # S-Meter power on filtered baseband
+            # Preserve post-gain dBFS for squelch and the legacy line protocol.
             p_rms = float(np.sqrt(np.mean(y.real * y.real + y.imag * y.imag) + 1e-12))
             s_db = 20.0 * math.log10(p_rms / 32768.0 + 1e-9)
 
             with state_lock:
                 mode = state["mode"]
                 squelch = state["squelch"]
+                nr,anf = state["nr"],state["anf"]
+                automatic = state["auto_gain"]
                 state["s_db"] = round(s_db, 1)
 
             # Demodulate
@@ -478,6 +488,7 @@ def dsp_worker():
                             mode=="USB" and not state["test"] and FS_AUD==15625
                             and health["ready"] and not health["stale"] and not health["reader_idle"]) else None
             ft8.feed(aud,ft_key,time.time())
+            reading = meter.update(iq_ring,nc,h,health,serial,automatic,gain[0])
             # Smooth AGC (fast attack, slow release, linear ramp within block)
             aud_rms = float(np.sqrt(np.mean(aud * aud) + 1e-12))
             if s_db < squelch:
@@ -489,8 +500,14 @@ def dsp_worker():
             g_vec = np.linspace(agc_gain, new_gain, len(aud), dtype=np.float32)
             agc_gain = new_gain
 
-            # Soft-clip limiter -> int16 PCM
-            scaled = np.tanh((aud * g_vec) / 24000.0) * 28000.0
+            # Compute AGC from unprocessed audio so it cannot undo NR attenuation.
+            playback = listening.process(aud, nr, anf, mode)
+            with state_lock:
+                if serial != tune_serial or (mode_at_read,bw_at_read) != (state["mode"],state["bw"]):
+                    continue
+                state["meter"] = reading
+                state["notch_hz"] = listening.notch
+            scaled = np.tanh((playback * g_vec) / 24000.0) * 28000.0
             pcm = scaled.astype("<i2").tobytes()
             broadcast_pcm(pcm)
 
@@ -773,6 +790,12 @@ header{gap:13px;padding:0 15px 0 10px;background:linear-gradient(#2b313b,#20252d
 #freqInput{background:#111923;border:1px solid var(--blue);font:600 25px var(--mono);padding:4px 7px;width:10.5ch}
 #save[aria-pressed=true]{color:#ffcf68;background:none;border-color:transparent}#save[aria-pressed=true] svg{fill:currentColor}
 .level{display:block;width:clamp(170px,20vw,355px);margin-left:auto}
+.quality{display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:11px;color:var(--muted)}
+.quality>div{background:#111b24;border:1px solid #293945;border-radius:6px;padding:7px}
+.quality output{display:block;margin-top:4px;color:#8be0d5;font:12px var(--mono);white-space:nowrap}
+.listenHint,#notchRead{font-size:11px;color:var(--muted)}
+.gainMore{padding:0 6px 6px}
+.gainMore .row,.group>label.row{justify-content:space-between}
 .meterTop{justify-content:space-between;font:11px var(--mono);color:var(--muted)}
 #sTxt{color:#e2eaff;font-size:13px}
 .meter{height:9px;background:#10151b;margin:5px 0 3px;mask:repeating-linear-gradient(90deg,black 0 4px,transparent 4px 6px);-webkit-mask:repeating-linear-gradient(90deg,black 0 4px,transparent 4px 6px)}
@@ -869,7 +892,7 @@ body.full{grid-template-rows:100dvh}
  body{grid-template-rows:58px minmax(0,1fr) 28px;min-height:400px}
  #dial{padding:0}
  #digits{font-size:30px}
- .volume,#unit,.level .ticks,.meterTop span,#pcm{display:none}
+ .volume,#unit,.level .ticks,.level .meterTop span,#pcm{display:none}
  .level{width:115px}
  .tools{height:37px}
 }
@@ -980,9 +1003,9 @@ body.full{grid-template-rows:100dvh}
     <button id="save" class="icon" title="收藏当前频率"><svg data-icon="star"></svg></button>
   </div>
   <div class="level">
-    <div class="meterTop"><span>信号电平</span><output id="sTxt">— dBFS</output></div>
+    <div class="meterTop" title="按 DDC 增益折算的带内总功率，含噪声"><span>折算电平</span><output id="sTxt">— dBFS</output></div>
     <div class="meter"><div id="sbar"></div></div>
-    <div class="ticks"><span>−120</span><span>−90</span><span>−60</span><span>−30</span><span>0</span></div>
+    <div class="ticks"><span>−150</span><span>−120</span><span>−90</span><span>−60</span><span>−30</span></div>
   </div>
 </header>
 <main>
@@ -1003,7 +1026,14 @@ body.full{grid-template-rows:100dvh}
           <button id="up" title="提高频率"><svg data-icon="plus"></svg></button>
         </div>
         <label class="control">带宽<input id="bw" type="range" min="200" max="6800" step="100" value="4500"><output for="bw"></output></label>
-        <label class="control"><span id="gainLabel">DDC 增益</span><input id="gain" type="range" min="1" max="12" value="6"><output for="gain"></output></label>
+        <div class="quality" title="按实际 DDC 增益折算，噪声基于邻频估算。换档时暂不显示。">
+          <div>估计 SNR<output id="snrRead">—</output></div>
+          <div>带内噪声<output id="noiseRead">—</output></div>
+        </div>
+        <div class="meterTop"><span id="meterNote">等待测量</span><span id="gainNow"></span></div>
+        <label class="row">音频降噪 NR<select id="nr"><option value="0">关闭</option><option value="1">轻度</option><option value="2">强</option></select></label>
+        <label class="row"><input type="checkbox" id="anf">自动陷波 ANF <span id="notchRead"></span></label>
+        <div class="listenHint">仅处理收听音频，FT8 保留原始输入</div>
         <label class="control">频谱增益<input id="ddcGain" type="range" min="0" max="10" value="6"><output for="ddcGain"></output></label>
         <label class="control">静噪<input id="squelch" type="range" min="-120" max="0" value="-120"><output for="squelch"></output></label>
         <div style="display:flex;align-items:center;gap:5px;margin:5px 0;font-size:12px">
@@ -1012,9 +1042,13 @@ body.full{grid-template-rows:100dvh}
           <button id="ppmApply" style="padding:4px">应用</button>
           <button id="ppmZero" style="padding:4px">归零</button>
         </div>
-        <label><input type="checkbox" id="auto_gain"> 自动 DDC 增益 <span id="gainNow"></span></label>
+        <details class="gainMore">
+          <summary>DDC 增益设置<svg data-icon="down"></svg></summary>
+          <label class="row"><input type="checkbox" id="auto_gain" checked>自动 DDC 增益</label>
+          <label class="control"><span id="gainLabel">增益上限</span><input id="gain" type="range" min="1" max="12" value="12"><output for="gain"></output></label>
+          <label class="row">增益余量<select id="deep"><option value="0">3 dB</option><option value="1">9 dB</option></select></label>
+        </details>
         <label><input type="checkbox" id="nb"> 脉冲消隐 NB <span id="nbNote"></span></label>
-        <label class="row">增益余量<select id="deep"><option value="0">3 dB</option><option value="1">9 dB</option></select></label>
         <label class="row">消隐灵敏度<select id="nb_sens"><option value="3">低 · 12×</option><option value="0">标准 · 8×</option><option value="1">高 · 6×</option><option value="2">最高 · 4×</option></select></label>
         <label class="row">插值宽度<select id="nb_wide"><option value="0">7 点</option><option value="1">15 点</option></select></label>
         <label><input type="checkbox" id="testTone"> 1 MHz 内部自测（替代天线）</label>
@@ -1036,7 +1070,7 @@ body.full{grid-template-rows:100dvh}
       </div>
     </details>
     <details id="healthPanel">
-      <summary><svg data-icon="chip"></svg>FPGA V4.3 · <span id="healthStatus">等待读数</span><svg data-icon="down"></svg></summary>
+      <summary><svg data-icon="chip"></svg>WebSDR V4.4 · <span id="healthStatus">等待读数</span><svg data-icon="down"></svg></summary>
       <div class="group" id="healthRows" style="font-variant-numeric:tabular-nums;font-size:12px"></div>
     </details>
     <div class="tabs"><button id="presetTab" aria-pressed="true"><svg data-icon="list"></svg>频率预设</button>
@@ -1168,7 +1202,7 @@ async function getJSON(path) {
   } finally {clearTimeout(timer)}
 }
 let fs=64000000,iqRate=62500,audioRate=15625;
-let receiver={freq:7200000,mode:'AM',bw:4500,gain:6,squelch:-120};
+let receiver={freq:7200000,mode:'AM',bw:4500,gain:12,auto_gain:1,nr:0,anf:0,squelch:-120};
 const defaults={AM:4500,USB:2800,LSB:2800,CW:500,NFM:5500};
 const mhz=hz=>(hz/1e6).toFixed(6);
 const presets=[
@@ -1232,13 +1266,14 @@ function rangeValue(id,val) {
 }
 $('testTone').onchange=e=>tune({test:+e.target.checked});
 $('dcBypass').onchange=e=>tune({bypass:+e.target.checked});
-for(const id of ['nb','auto_gain']) $(id).onchange=e=>tune({[id]:+e.target.checked});
-for(const id of ['nb_sens','nb_wide','deep']) $(id).onchange=e=>tune({[id]:+e.target.value});
+for(const id of ['nb','auto_gain','anf']) $(id).onchange=e=>tune({[id]:+e.target.checked});
+for(const id of ['nb_sens','nb_wide','deep','nr']) $(id).onchange=e=>tune({[id]:+e.target.value});
 function syncUI() {
-  for(const id of ['nb_sens','nb_wide','deep']) $(id).value=String(receiver[id]??0);
+  for(const id of ['nb_sens','nb_wide','deep','nr']) $(id).value=String(receiver[id]??0);
+  $('anf').disabled=receiver.mode==='CW';
   $('deep').disabled=!receiver.auto_gain;
   $('nb_sens').disabled=$('nb_wide').disabled=!receiver.nb;
-  for(const id of ['nb','auto_gain']) $(id).checked=!!receiver[id];
+  for(const id of ['nb','auto_gain','anf']) $(id).checked=!!receiver[id];
   $('gainLabel').textContent=receiver.auto_gain?'增益上限':'DDC 增益';
   $('nbNote').textContent=receiver.nb&&(receiver.test||receiver.bypass)?'（暂时旁路）':'';
   $('testTone').checked=!!receiver.test;
@@ -1267,7 +1302,7 @@ function readState(d) {
     if(lastPPM!==null && lastPPM!==d.ppm){sourceKey='';schedule();nextSync=0}
     lastPPM=d.ppm;
   }
-  receiver={freq:Math.round(d.freq_hz),mode:d.mode,bw:d.bw,gain:d.ddc_gain,squelch:d.squelch,test:d.test,bypass:d.bypass,nb:d.nb,auto_gain:d.auto_gain,nb_sens:d.nb_sens,nb_wide:d.nb_wide,deep:d.deep};
+  receiver={freq:Math.round(d.freq_hz),mode:d.mode,bw:d.bw,gain:d.ddc_gain,squelch:d.squelch,test:d.test,bypass:d.bypass,nb:d.nb,auto_gain:d.auto_gain,nb_sens:d.nb_sens,nb_wide:d.nb_wide,deep:d.deep,nr:d.nr,anf:d.anf};
 }
 async function flush() {
   if(writing) return;
@@ -1959,11 +1994,20 @@ function showHealth(h){
   const status=unavailable?'统计不可用':h.reader_idle?'读线程无数据':h.segment?'统计有中断':
     h.runtime_lost||h.reader_lost||h.fifo_resets?'有丢样或复位':'运行期未记录丢样';
   $('healthStatus').textContent=status;
-  $('gainNow').textContent=unavailable||!h.auto_active?'':'（当前 '+h.gain_db+' dB）';
+  const m=unavailable||h.reader_idle?null:h.meter;
+  const ok=m?.meter_status==='ok';
+  $('gainNow').textContent=unavailable?'':'DDC +'+h.gain_db.toFixed(1)+' dB';
+  $('sTxt').textContent=ok?m.input_dbfs.toFixed(1)+' dBFS':'— dBFS';
+  $('sbar').style.clipPath='inset(0 '+(ok?clamp((-30-m.input_dbfs)/1.2,0,100):100)+'% 0 0)';
+  $('snrRead').textContent=ok&&m.snr_db!=null?m.snr_db.toFixed(1)+' dB':'—';
+  $('noiseRead').textContent=ok?m.noise_dbfs.toFixed(1)+' dBFS':'—';
+  $('meterNote').textContent=ok?'等效带宽 '+Math.round(m.enbw_hz)+' Hz':
+    ({clipped:'削波',warming:'测量中',changing:'增益调整中'})[m?.meter_status]||'读数不可用';
+  $('notchRead').textContent=receiver.mode==='CW'?'CW 旁路':!receiver.anf?'':h?.notch_hz?h.notch_hz+' Hz':'未锁定';
   const box=$('healthRows');box.replaceChildren();
   if(unavailable){box.textContent=h?.error||'等待有效快照';return}
   const fmt=x=>x==null?'—':Number(x).toFixed(1);
-  const rows=[['启动丢样 / 对',h.startup_lost],['运行丢样 / 对',h.runtime_lost],
+  const rows=[['FPGA 固件','V4.3'],['启动丢样 / 对',h.startup_lost],['运行丢样 / 对',h.runtime_lost],
     ['ARM 队列丢样 / 对',h.reader_lost],['FIFO 异常复位',h.fifo_resets],
     ['硬件调谐跳过 / 对',h.totals.muted],['软件调谐丢弃 / 对',h.tune_discard],
     ['ADC 过载 / 点',h.totals.otr],['ADC ≥95% / 点',h.totals.near],
@@ -1986,7 +2030,7 @@ async function healthPoll(){
   if(!document.hidden){
     try{showHealth(await getJSON('/api/health'))}catch{showHealth(null)}
   }
-  setTimeout(healthPoll,$('healthPanel').open?500:2000);
+  setTimeout(healthPoll,document.hidden?2000:500);
 }
 healthPoll();
 let online=false,nextSync=0;
@@ -2046,8 +2090,7 @@ async function poll(){
     }
     online=true;statusLabel(receiver.test?'内部自测 1 MHz':liveLabel,false);
     $('std').textContent='σ '+f[6].toFixed(2)+' LSB';
-    $('sTxt').textContent=f[4].toFixed(1)+' dBFS';
-    $('sbar').style.clipPath='inset(0 '+clamp(-f[4]/1.2,0,100)+'% 0 0)';
+
     $('alert').textContent=[u[8]?'软件丢样 '+u[8]:'',u[7]?'ADC 超量程':'',u[5]?'收听削波':'',k==='ddc'&&u[9]?'频谱削波':''].filter(Boolean).join(' · ');
     p.plotLabel.textContent=(f[3]/bins.length).toFixed(2)+' Hz / 格';
   }catch(e){
@@ -2333,7 +2376,13 @@ class WebSDRHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path == "/api/health":
-            self._send_json(monitor.status())
+            health = monitor.status()
+            with state_lock:
+                health["meter"] = state["meter"]
+                health["notch_hz"] = state["notch_hz"]
+            if health["stale"] or health["reader_idle"]:
+                health.update(meter=empty_meter("unavailable"),notch_hz=None)
+            self._send_json(health)
             return
         if path == "/api/ft8log":
             try: offset=int(parse_qs(parsed.query).get("offset",["0"])[0])
@@ -2415,6 +2464,8 @@ class WebSDRHandler(BaseHTTPRequestHandler):
             with state_lock:
                 out = dict(state)
             health = monitor.status()
+            if health["stale"] or health["reader_idle"]:
+                out.update(meter=empty_meter("unavailable"),notch_hz=None)
             out["health"] = health
             out["iq_lost"] = health.get("runtime_lost") if health["ready"] and not health["stale"] else None
             out["reader_lost"] = health.get("reader_lost")
@@ -2425,6 +2476,11 @@ class WebSDRHandler(BaseHTTPRequestHandler):
             self._send_json(out)
 
         elif path == "/api/tune":
+            qs = parse_qs(parsed.query,keep_blank_values=True)
+            if (("nr" in qs and qs["nr"] not in (["0"],["1"],["2"]))
+                    or ("anf" in qs and qs["anf"] not in (["0"],["1"]))):
+                self.send_error(400, "Invalid audio controls")
+                return
             qs = parse_qs(parsed.query)
             if (any(k in qs and qs[k] not in (["0"],["1"]) for k in ("nb","auto_gain","deep","nb_wide"))
                     or ("nb_sens" in qs and qs["nb_sens"] not in (["0"],["1"],["2"],["3"]))):
@@ -2446,6 +2502,10 @@ class WebSDRHandler(BaseHTTPRequestHandler):
                         return
                     state["ppm"] = ppm
                     re_hw = True
+                for option in ("nr","anf"):
+                    if option in qs:
+                        state[option] = int(qs[option][0])
+                        state["notch_hz"] = None
                 if "nb_sens" in qs:
                     state["nb_sens"] = int(qs["nb_sens"][0])
                     re_hw = True
@@ -2471,6 +2531,8 @@ class WebSDRHandler(BaseHTTPRequestHandler):
                     re_hw = True
                 if "squelch" in qs:
                     state["squelch"] = float(qs["squelch"][0])
+                if re_hw or rebuild_fir:
+                    state.update(meter=empty_meter(),notch_hz=None)
                 out = dict(state)
 
             if re_hw:

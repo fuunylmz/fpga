@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as td:
     mon.last_good-=1
     assert state_query('/api/state')['iq_lost'] is None
     print('PASS V4 mock boot, native reader hooks, health/state, loss, atomic tune, same-value write, stale indication')
-    assert not env['committed_ctrl']&0x600
+    assert env["committed_ctrl"]&0x600==0x400
     assert h['blanked']==7 and h['gain_changes']==3 and h['effective_gain']==6
     result=state_query('/api/tune?nb=1&auto_gain=1')
     assert result['nb']==result['auto_gain']==1 and env['committed_ctrl']&0x600==0x600
@@ -88,3 +88,47 @@ with tempfile.TemporaryDirectory() as td:
     state_query('/api/tune?nb_wide=1&nb_sens=2&deep=1')
     assert env['committed_ctrl']&0xf800==0xd800
     print('PASS V4.3 controls, snapshot and duplicate requests')
+    serial=env['tune_serial']
+    result=state_query('/api/tune?nr=2&anf=1')
+    assert result['nr']==2 and result['anf']==1 and serial==env['tune_serial']
+    assert state_query('/api/health')['meter']['meter_status']=='unavailable'
+    for q in ('nr=3','anf=-1','nr=1&nr=2','anf='):
+        handler=env['WebSDRHandler'].__new__(env['WebSDRHandler'])
+        handler.path='/api/tune?'+q
+        handler.send_error=MagicMock()
+        handler.do_GET()
+        assert handler.send_error.call_args[0][0]==400
+    print('PASS V4.4 playback-only controls, invalid values and stale meter suppression')
+
+    # Run the actual DSP loop with a finite synthetic source. Replace only
+    # MMIO, native convolution and sinks; FT8 should see identical samples.
+    def fir4(x,h,y,n,taps):
+        def buf(ptr,count):
+            return np.ctypeslib.as_array((ctypes.c_float*(2*count)).from_address(ptr)).view(np.complex64)
+        signal=buf(x,(n-1)*4+taps)
+        buf(y,n)[:]=np.convolve(signal,buf(h,taps)[::-1],mode='valid')[::4]
+    lib.fir4.side_effect=fir4
+    env['busy']=lambda k:False
+    env['fft_db']=lambda *args:np.zeros(1024)
+    env['state'].update(mode='USB',bw=2800,ddc_gain=8,auto_gain=0)
+    env['fir_taps_rev']=env['design_complex_fir']('USB',2800,62500)
+    env['monitor'].status=lambda:dict(ready=True,stale=False,reader_idle=False,rx_ready=True,
+        window_valid=True,auto_active=False,generation=1,gain_changes=0,delta={})
+    def trial(nr,anf):
+        env['state'].update(nr=nr,anf=anf)
+        t=np.arange(80*1600)/62500
+        sig=(1000*np.exp(2j*np.pi*1234*t)+np.random.RandomState(9).normal(size=t.size)*50).astype(np.complex64)
+        chunks=iter(sig.reshape(-1,1600))
+        env['read_iq_chunk']=lambda:next(chunks)
+        decoded=[];pcm=[]
+        env['ft8'].feed=lambda data,key,now:decoded.append((data.tobytes(),key))
+        env['broadcast_pcm']=pcm.append
+        try:env['dsp_worker']()
+        except StopIteration:pass
+        assert env['state']['meter']['meter_status']=='ok'
+        assert len(decoded)==len(pcm)==79 and all(key for data,key in decoded)
+        return decoded,b''.join(pcm)
+    raw,audio=trial(0,0)
+    filtered,processed=trial(2,1)
+    assert raw==filtered and audio!=processed and len(audio)==len(processed)
+    print('PASS DSP worker: FT8 input bytes and keys identical with NR + ANF, PCM changed, same duration')

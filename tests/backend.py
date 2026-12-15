@@ -97,3 +97,28 @@ if __name__=="__main__":
  import subprocess
  subprocess.run(["node","--check"],input=HTML.split("<script>")[1].split("</script>")[0].encode(),check=True)
  print("Web UI syntax OK")
+ import re
+ names=re.findall(r'\bid="([^"]+)"',HTML.split('<script>')[0])
+ for name in ('snrRead','noiseRead','meterNote','gainNow','sTxt','anf','nr','gain','deep','notchRead'):
+    assert names.count(name)==1,name
+ render=HTML[HTML.index('function showHealth('):HTML.index('async function healthPoll(')]
+ subprocess.run(['node'],input=('''
+ const assert=require("assert");
+ const elements={};
+ const $=id=>elements[id]??=( {style:{},replaceChildren(){},append(){}} );
+ const document={createElement:()=>({style:{},append(){}})};
+ const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+ const receiver={mode:"USB",anf:1};
+ '''+render+'''
+ const h={ready:true,totals:{},gain_db:72.25,notch_hz:1221,
+          meter:{meter_status:"ok",input_dbfs:-104.7,snr_db:8.2,noise_dbfs:-113.5,enbw_hz:2100}};
+ showHealth(h);
+ assert.equal($("sTxt").textContent,"-104.7 dBFS");
+ assert.equal($("snrRead").textContent,"8.2 dB");
+ assert.equal($("noiseRead").textContent,"-113.5 dBFS");
+ assert.equal($("notchRead").textContent,"1221 Hz");
+ showHealth(null);
+ assert.equal($("snrRead").textContent,"—");
+ assert.equal($("sTxt").textContent,"— dBFS");
+ ''').encode(),check=True)
+ print("PASS WebSDR V4.4 meter DOM bindings, live updates and loss of telemetry")

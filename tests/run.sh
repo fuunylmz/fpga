@@ -13,3 +13,4 @@ python3 tests/weak.py
 python3 tests/filter.py
 bash tests/v4.sh
 bash tests/v43.sh
+python3 -B tests/listening44.py
