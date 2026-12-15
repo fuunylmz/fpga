@@ -139,7 +139,11 @@ module zoom_fir(
     reg signed [22:0] pairs[0:11];
     reg signed [17:0] weight[0:3];
     (* use_dsp = "yes" *) reg signed [40:0] product[0:3];
-    reg signed [43:0] acc[0:3], left, right, total, scaled;
+    reg signed [43:0] acc[0:3], left, right, total;
+    // At gain 0..12 at least ten bits are below the rounding position.
+    // Shift a narrower operand, keeping the guard bit, then round once.
+    reg signed [33:0] with_guard;
+    wire signed [33:0] scaled=(with_guard>>>1)+$signed({33'b0,with_guard[0]});
     assign raw_total=total; // Stable at v until next reduction.
     reg signed [28:0] base_q8;
     reg half;
@@ -177,7 +181,7 @@ module zoom_fir(
                 right<=acc[2]+acc[3];
             end
             if(pipe[5]) total<=left+right;
-            if(pipe[6]) scaled<=(total+(44'sd1<<<(22-gain)))>>>(23-gain);
+            if(pipe[6]) with_guard<=$signed(total[43:10])>>>(4'd12-gain);
             if(pipe[6]) base_q8<=total[43:15];
             if(pipe[7]) pre_abs<=base_q8[28] ? -{{3{base_q8[28]}},base_q8} : {3'b0,base_q8};
             v<=pipe[7];

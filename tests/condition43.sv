@@ -19,7 +19,7 @@ module condition_tb;
  task pair;
     begin
         valid=1; step; valid=0;
-        repeat(79) begin if(done) $fatal(1,"early output"); step; end
+        repeat(107) begin if(done) $fatal(1,"early output"); step; end
         step;
         if(done!==1 || ^{yi,yq,ci,cq,steps}===1'bx) $fatal(1,"invalid gain result");
         if(coarse!==steps/6 || steps>limit*6) $fatal(1,"gain bounds");

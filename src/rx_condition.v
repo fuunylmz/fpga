@@ -75,18 +75,24 @@ module rx_level(
             3:mantissa=23170; 4:mantissa=26008; default:mantissa=29193;
         endcase
     endfunction
-    // floor(target * 2^37 / mantissa). Compare before rounding or clipping.
-    function [37:0] bound(input [2:0] idx);
-        case(idx)
-            0:bound=38'd194364047360;
-            1:bound=38'd173162618376;
-            2:bound=38'd154263457440;
-            3:bound=38'd137438953472;
-            4:bound=38'd122441577666;
-            5:bound=38'd109083018255;
-            default:bound=0;
-        endcase
-    endfunction
+    // Small combinational threshold ROM. Constant shifts at elaboration
+    // avoid placing a wide variable shifter in the peak comparator.
+    reg [37:0] bounds[0:127];
+    reg [6:0] split_step[0:127];
+    integer k;
+    initial begin
+        for(k=0;k<128;k=k+1) begin
+            split_step[k]=(k/6)*8+(k%6);
+            case(k%6)
+                    0:bounds[k]=38'd194364047360>>(k/6);
+                    1:bounds[k]=38'd173162618376>>(k/6);
+                    2:bounds[k]=38'd154263457440>>(k/6);
+                    3:bounds[k]=38'd137438953472>>(k/6);
+                    4:bounds[k]=38'd122441577666>>(k/6);
+                    5:bounds[k]=38'd109083018255>>(k/6);
+            endcase
+        end
+    end
     wire [6:0] maximum={ceiling,2'b0}+{ceiling,1'b0};
     reg [6:0] age,candidate,chosen;
     reg [10:0] quiet;
@@ -95,31 +101,27 @@ module rx_level(
     wire [43:0] aq=raw_q[43] ? -raw_q : raw_q;
     reg [43:0] peak;
     reg follow,more_margin;
-    // A constant decode table avoids a variable-width divider on the scan loop.
-    function [6:0] split_step(input [6:0] value);
-        integer n;
-        begin
-            split_step=0;
-            for(n=0;n<=72;n=n+1)
-                if(value==n) split_step=(n/6)*8+(n%6);
-        end
-    endfunction
-    wire [6:0] decoded=split_step(chosen);
-    wire [6:0] active=split_step(steps);
+    wire [6:0] decoded=split_step[chosen];
+    wire [6:0] active=split_step[steps];
     assign coarse=active[6:3];
-    reg [3:0] octave;
-    reg [2:0] fraction;
-    wire [37:0] safe_peak=bound(fraction)>>octave;
+    wire [37:0] safe_peak=bounds[candidate];
     // 3 dB or 9 dB of headroom. Both I and Q use the same coefficient.
     wire too_hot=peak>(more_margin ? safe_peak>>1 : safe_peak);
     wire [6:0] spare=candidate-steps;
     wire release_now=spare>=12 ? quiet>=255 : quiet>=2047;
     reg signed [15:0] mult;
-    reg [5:0] shift;
-    reg signed [59:0] product_i,product_q,pi,pq,rounded_i,rounded_q;
-    function signed [15:0] clamp16(input signed [59:0] a);
-        clamp16=a>32767 ? 16'sh7fff : a< -32768 ? 16'sh8000 : a[15:0];
-    endfunction
+    // I and Q share one multiplier pipeline and one serial shifter.
+    // Q37 product needs a right shift of 25..37. Remove 24 low bits
+    // unconditionally; retain one guard bit for the original rounding rule.
+    reg signed [43:0] operand;
+    (* use_dsp="yes" *) reg signed [59:0] product;
+    reg signed [59:0] delayed;
+    reg signed [35:0] scaled;
+    reg [3:0] remain;
+    wire signed [35:0] rounded=(scaled>>>1)+$signed({35'b0,scaled[0]});
+    wire high=rounded>32767;
+    wire low=rounded< -32768;
+    wire signed [15:0] result=high ? 16'sh7fff : low ? 16'sh8000 : rounded[15:0];
     always @(posedge clk) begin
         done<=0;
         if(!rstn) begin
@@ -131,15 +133,11 @@ module rx_level(
             end
             if(valid && enable) begin
                 hold_i<=raw_i; hold_q<=raw_q; peak<=ai>aq ? ai : aq;
-                age<=1; candidate<=maximum; octave<=ceiling; fraction<=0; more_margin<=deep;
+                age<=1; candidate<=maximum; more_margin<=deep;
                 follow<=track && !retune;
             end else if(age!=0) begin
                 age<=age+1'b1;
-                if(age<=73 && candidate!=0 && too_hot) begin
-                    candidate<=candidate-1'b1;
-                    if(fraction==0) begin octave<=octave-1'b1; fraction<=5; end
-                    else fraction<=fraction-1'b1;
-                end
+                if(age<=73 && candidate!=0 && too_hot) candidate<=candidate-1'b1;
                 case(age)
                   74:begin
                     chosen<=candidate;
@@ -155,21 +153,20 @@ module rx_level(
                         end
                     end
                   end
-                  75:begin mult<=mantissa(decoded[2:0]); shift<=37-decoded[6:3]; end
-                  76:begin product_i<=hold_i*mult; product_q<=hold_q*mult; end
-                  77:begin pi<=product_i; pq<=product_q; end
-                  78:begin
-                    rounded_i<=pi+(60'sd1<<<(shift-1));
-                    rounded_q<=pq+(60'sd1<<<(shift-1));
+                  75:begin mult<=mantissa(decoded[2:0]); operand<=hold_i; end
+                  92:operand<=hold_q;
+                  76,93:product<=operand*mult;
+                  77,94:delayed<=product;
+                  78,95:begin
+                    scaled<=delayed[59:24]; remain<=12-decoded[6:3];
                   end
-                  79:begin
-                    rounded_i<=rounded_i>>>shift; rounded_q<=rounded_q>>>shift;
-                  end
-                  80:begin
-                    yi<=clamp16(rounded_i); yq<=clamp16(rounded_q);
-                    ci<=rounded_i>32767 || rounded_i< -32768;
-                    cq<=rounded_q>32767 || rounded_q< -32768;
+                  91:begin yi<=result; ci<=high || low; end
+                  108:begin
+                    yq<=result; cq<=high || low;
                     done<=1; age<=0;
+                  end
+                  default:if(age>78 && remain!=0) begin
+                    scaled<=scaled>>>1; remain<=remain-1'b1;
                   end
                 endcase
             end

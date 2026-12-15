@@ -104,7 +104,7 @@ module v4_tb;
     force dut.raw_i=44'sd8388608000; force dut.raw_q=0;
     repeat(12) @(negedge clk);
     // The automatic scaler is designed for one pair per 1024 clocks.
-    repeat(96) begin emit(1,1); repeat(100) @(negedge clk); end
+    repeat(96) begin emit(1,1); repeat(120) @(negedge clk); end
     snapshot();
     if(w[27][6:4]!=7 || w[26]==0 || w[27][13:7]>=36 || w[10]!=32 ||
        w[9]!=prior_tunes+1 || w[4]!=64 || w[2]!=0) $fatal(1,"auto controls");
